@@ -86,16 +86,18 @@ def run_mission(model, dino, vae, metrics, d: MultiData, k: int, out_dir: Path, 
             restart = prev_z is None or t_all[s + j] - prev_t > 0.3
             if restart:
                 z = euler_sample(model, ctx[j:j + 1], d.chase[q], torch.zeros_like(eps),
-                                 torch.ones(1, device="cuda"), 20, eps, 1.0)
+                                 torch.ones(1, device="cuda"), 20, eps, 1.0, z_warp=d.zw(q))
                 n_cold += 1
             else:
                 tau = torch.full((1,), tau_prev, device="cuda")
                 zp = noisy(prev_z, torch.randn((1, 4, 32, 32), generator=gen, device="cuda"), tau)
                 z = euler_sample(model, ctx[j:j + 1], d.chase[q], zp, tau, warm_steps,
-                                 noisy(prev_z, eps, torch.tensor([s_warm], device="cuda")), s_warm)
+                                 noisy(prev_z, eps, torch.tensor([s_warm], device="cuda")), s_warm,
+                                 z_warp=d.zw(q))
             zs.append(z)
             prev_z, prev_t = z, t_all[s + j]
         pred = decode(vae, torch.cat(zs), d.lat_std)
+        wimg = None if d.warp is None else decode(vae, d.zw(gt), d.lat_std)  # what the warp prior shows
         tgt = d.target_imgs(g)
         r = metrics(pred, tgt, d.w[gt])
         for key in acc:
@@ -116,12 +118,19 @@ def run_mission(model, dino, vae, metrics, d: MultiData, k: int, out_dir: Path, 
             pr = (pred[j].permute(1, 2, 0).cpu().numpy() * 255).astype(np.uint8)
             pr = robot_outline(np.ascontiguousarray(pr), mr["T_splat_base"], mr["T_splat_chase"], K)
             tg = robot_outline(np.ascontiguousarray(tg), mr["T_splat_base"], mr["T_splat_chase"], K)
-            bottom = np.concatenate([cv2.resize(tg, (480, 480)), cv2.resize(pr, (480, 480))], 1)
-            frame = np.zeros((216 + 480, 960, 3), np.uint8)
+            if wimg is None:
+                panels = [tg, pr]
+                labels = [("teacher (splat render)", 8), ("model output (3 cameras only)", 488)]
+            else:
+                wi = (wimg[j].permute(1, 2, 0).cpu().numpy() * 255).astype(np.uint8)
+                panels = [wi, tg, pr]
+                labels = [("geometric warp (input)", 8), ("teacher (splat)", 328), ("model output", 648)]
+            side = 960 // len(panels)
+            bottom = np.concatenate([cv2.resize(x, (side, side)) for x in panels], 1)
+            frame = np.zeros((216 + side + (-side % 8), 960, 3), np.uint8)
             frame[:216] = top
-            frame[216:] = bottom
-            for txt, x, y in (("on-board cameras (model input)", 8, 20), ("teacher (splat render)", 8, 236),
-                              ("model output (3 cameras only)", 488, 236)):
+            frame[216:216 + side] = bottom
+            for txt, x, y in [("on-board cameras (model input)", 8, 20)] + [(t, x, 236) for t, x in labels]:
                 cv2.putText(frame, txt, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 3, cv2.LINE_AA)
                 cv2.putText(frame, txt, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 0), 1, cv2.LINE_AA)
             writer.append_data(frame)
@@ -142,7 +151,7 @@ def run_mission(model, dino, vae, metrics, d: MultiData, k: int, out_dir: Path, 
             ctx = model.encode_context(tokc[i:i + 32], d.rays[d.mis[q]])
         z = torch.randn((len(q), 4, 32, 32), generator=gen, device="cuda")
         zs.append(euler_sample(model, ctx, d.chase[q], torch.zeros_like(z), torch.ones(len(q), device="cuda"),
-                               20, z, 1.0))
+                               20, z, 1.0, z_warp=d.zw(q)))
     rc = metrics(decode(vae, torch.cat(zs), d.lat_std), d.target_imgs(gc), d.w[gct])
     res |= {f"cold_{k_}": v for k_, v in rc.items()}
     rv = metrics(decode(vae, d.lat[gct], d.lat_std), d.target_imgs(gc), d.w[gct])
@@ -165,7 +174,7 @@ def main() -> None:
 
     st = torch.load(args.ckpt, map_location="cuda")
     cfg = st["config"]
-    model = ChaseDiT(cfg.get("size", "S")).cuda().eval()
+    model = ChaseDiT(cfg.get("size", "S"), warp=cfg.get("warp", False)).cuda().eval()
     model.load_state_dict(st["ema"])
     d = MultiData(args.val, st["lat_std"])
     dino, metrics = load_dino(), Metrics()

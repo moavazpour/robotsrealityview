@@ -53,7 +53,7 @@ EVAL_TS = (0.1, 0.3, 0.5, 0.7, 0.9)
 class MultiData:
     def __init__(self, missions: list[str], lat_std: float | None, device="cuda"):
         self.missions = missions
-        lat, w, chase, rays, mis, idx, valid, self.inputs = [], [], [], [], [], [], [], []
+        lat, w, chase, rays, mis, idx, valid, warp, self.inputs = [], [], [], [], [], [], [], [], []
         for k, m in enumerate(missions):
             f = DS_ROOT / m / "features"
             ix = json.load(open(f / "index.json"))["idx"]
@@ -64,12 +64,17 @@ class MultiData:
             chase.append(np.load(f / "chase_rays.npy"))
             rays.append(np.load(f / "cam_rays.npy"))
             valid.append(np.load(f / "valid.npy"))
+            if (f / "warp_latents.npy").exists():
+                warp.append(np.load(f / "warp_latents.npy"))
             self.inputs.append(np.load(f / "inputs_u8.npy", mmap_mode="r"))
         lat = np.concatenate(lat)
         self.lat_std = float(lat.std()) if lat_std is None else lat_std
         self.lat = torch.from_numpy(lat / self.lat_std).to(device)
         self.w = torch.from_numpy(np.concatenate(w)).to(device)
         self.chase = torch.from_numpy(np.concatenate(chase)).to(device)
+        # ground-plane warp prior latents (float16 on the GPU), only if every mission has them
+        self.warp = (torch.from_numpy(np.concatenate(warp).astype(np.float32) / self.lat_std).half().to(device)
+                     if len(warp) == len(missions) else None)
         self.rays = torch.from_numpy(np.stack(rays)).to(device)  # (M, 3, 330, 3)
         self.mis = torch.tensor(mis, device=device)
         self.mis_np = np.array(mis)
@@ -81,6 +86,10 @@ class MultiData:
         key = {(mm, i): g for g, (mm, i) in enumerate(zip(mis, idx))}
         self.prev = {k: torch.tensor([key.get((mm, i - k), -1) for mm, i in zip(mis, idx)], device=device)
                      for k in (1, 2, 3)}
+
+    def zw(self, g):
+        """Warp-prior latents (float32) for global positions g, or None without warp."""
+        return None if self.warp is None else self.warp[g].float()
 
     def images(self, g: np.ndarray) -> np.ndarray:
         """uint8 (B, 3, 210, 308, 3) for global positions g (any order)."""
@@ -176,7 +185,8 @@ def eval_loss(model, d: MultiData, g, tok, seed=1234):
                 sl = slice(s, s + 128)
                 with torch.autocast("cuda", dtype=torch.bfloat16):
                     ctx = model.encode_context(tok[sl], d.rays[d.mis[g[sl]]])
-                    v = model(noisy(z0[sl], eps[sl], t[sl]), t[sl], ctx, d.chase[g[sl]], zp[sl], tau[sl])
+                    v = model(noisy(z0[sl], eps[sl], t[sl]), t[sl], ctx, d.chase[g[sl]], zp[sl], tau[sl],
+                              z_warp=d.zw(g[sl]))
                 acc += float(masked_flow_loss(v, eps[sl] - z0[sl], d.w[g[sl]])) * len(g[sl])
             tot += acc / len(g)
         out["with_prev" if with_prev else "no_prev"] = tot / len(EVAL_TS)
@@ -193,7 +203,7 @@ def gen_cold(model, d, g, tok, steps=20, seed=0):
             ctx = model.encode_context(tok[s:s + 32], d.rays[d.mis[q]])
         z = torch.randn((len(q), 4, 32, 32), generator=gen, device="cuda")
         zs.append(euler_sample(model, ctx, d.chase[q], torch.zeros_like(z), torch.ones(len(q), device="cuda"),
-                               steps, z, 1.0))
+                               steps, z, 1.0, z_warp=d.zw(q)))
     return torch.cat(zs)
 
 
@@ -208,12 +218,12 @@ def rollout(model, d, g, tok, s_warm=0.5, warm_steps=3, cold_steps=20, tau_prev=
         eps = torch.randn((1, 4, 32, 32), generator=gen, device="cuda")
         if prev is None:
             z = euler_sample(model, ctx, d.chase[q], torch.zeros_like(eps), torch.ones(1, device="cuda"),
-                             cold_steps, eps, 1.0)
+                             cold_steps, eps, 1.0, z_warp=d.zw(q))
         else:
             tau = torch.full((1,), tau_prev, device="cuda")
             zp = noisy(prev, torch.randn((1, 4, 32, 32), generator=gen, device="cuda"), tau)
             z = euler_sample(model, ctx, d.chase[q], zp, tau, warm_steps,
-                             noisy(prev, eps, torch.tensor([s_warm], device="cuda")), s_warm)
+                             noisy(prev, eps, torch.tensor([s_warm], device="cuda")), s_warm, z_warp=d.zw(q))
         outs.append(z)
         prev = z
     return torch.cat(outs)
@@ -259,6 +269,7 @@ def main() -> None:
     ap.add_argument("--ckpt-every", type=int, default=5000)
     ap.add_argument("--threads", type=int, default=6)
     ap.add_argument("--augment", action="store_true", help="photometric jitter on inputs (off: hurts colours)")
+    ap.add_argument("--warp", action="store_true", help="condition on the ground-plane warp prior (model/warp.py)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--resume", action="store_true")
     args = ap.parse_args()
@@ -287,7 +298,9 @@ def main() -> None:
                 tb.add_scalar(k, v, rec["step"])
 
     dino, vae, metrics = load_dino(), load_vae(), Metrics()
-    model = ChaseDiT(args.size).cuda()
+    if args.warp:
+        assert tr.warp is not None and va.warp is not None, "warp_latents.npy missing (precompute_warp.py)"
+    model = ChaseDiT(args.size, warp=args.warp).cuda()
     ema = copy.deepcopy(model).eval().requires_grad_(False)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01, betas=(0.9, 0.99))
     sched = torch.optim.lr_scheduler.LambdaLR(
@@ -336,7 +349,8 @@ def main() -> None:
         rec["warm_flicker"] = float((warm[1:] - warm[:-1]).abs().mean())
         rec["target_flicker"] = float((tgt_clip[1:] - tgt_clip[:-1]).abs().mean())
         sel = np.arange(0, 48, 6)
-        grid(run / "samples" / f"step_{step:06d}_cold.jpg", va, ev["gen"][sel], tgt_gen[sel], cold[sel])
+        extra = [] if va.warp is None else [decode(vae, va.zw(gen_t[sel]), va.lat_std)]  # warp prior column
+        grid(run / "samples" / f"step_{step:06d}_cold.jpg", va, ev["gen"][sel], *extra, tgt_gen[sel], cold[sel])
         csel = np.arange(0, 80, 16)
         grid(run / "samples" / f"step_{step:06d}_warm.jpg", va, ev["clip"][csel], tgt_clip[csel], warm[csel])
         return rec
@@ -362,7 +376,7 @@ def main() -> None:
         zp = prev_augment(torch.where(has[:, None, None, None], tr.lat[pv.clamp_min(0)], torch.zeros_like(z0)), tau)
         with torch.autocast("cuda", dtype=torch.bfloat16):
             ctx = model.encode_context(tok, tr.rays[tr.mis[b]])
-            v = model(noisy(z0, eps, t), t, ctx, tr.chase[b], zp, tau)
+            v = model(noisy(z0, eps, t), t, ctx, tr.chase[b], zp, tau, z_warp=tr.zw(b))
         loss = masked_flow_loss(v, eps - z0, tr.w[b])
         opt.zero_grad(set_to_none=True)
         loss.backward()

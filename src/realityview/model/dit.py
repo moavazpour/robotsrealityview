@@ -81,12 +81,13 @@ class ChaseDiT(nn.Module):
     }
 
     def __init__(self, size: str = "S", latent_ch: int = 4, latent_hw: int = 32, patch: int = 2,
-                 ctx_dim: int = 384, n_cams: int = 3):
+                 ctx_dim: int = 384, n_cams: int = 3, warp: bool = False):
         super().__init__()
         cfg = self.CONFIGS[size]
         dim = cfg["dim"]
-        self.size, self.patch, self.latent_ch, self.hw = size, patch, latent_ch, latent_hw
-        self.embed = nn.Conv2d(2 * latent_ch, dim, patch, patch)  # [z_t, z_prev]
+        self.size, self.patch, self.latent_ch, self.hw, self.warp = size, patch, latent_ch, latent_hw, warp
+        # input channels: [z_t, z_prev] (+ z_warp: latent of the ground-plane warp prior, model/warp.py)
+        self.embed = nn.Conv2d((3 if warp else 2) * latent_ch, dim, patch, patch)
         n = (latent_hw // patch) ** 2
         self.pos = nn.Parameter(torch.zeros(1, n, dim))
         nn.init.normal_(self.pos, std=0.02)
@@ -117,9 +118,10 @@ class ChaseDiT(nn.Module):
         ctx = tok + r + self.cam_id[None]
         return self.ctx_norm(ctx.flatten(1, 2))
 
-    def forward(self, z_t, t, ctx, chase_rays, z_prev, tau):
+    def forward(self, z_t, t, ctx, chase_rays, z_prev, tau, z_warp=None):
         B = z_t.shape[0]
-        x = self.embed(torch.cat([z_t, z_prev], 1)).flatten(2).transpose(1, 2)
+        inp = [z_t, z_prev] + ([z_warp] if self.warp else [])
+        x = self.embed(torch.cat(inp, 1)).flatten(2).transpose(1, 2)
         x = x + self.pos + self.chase_ray(chase_rays)
         c = self.t_mlp(timestep_embedding(t, 256)) + self.tau_mlp(timestep_embedding(tau, 256))
         for blk in self.blocks:

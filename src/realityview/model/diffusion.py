@@ -42,13 +42,13 @@ def prev_augment(z_prev: torch.Tensor, tau: torch.Tensor) -> torch.Tensor:
 
 @torch.no_grad()
 def euler_sample(model, ctx, chase_rays, z_prev_in, tau, steps: int, z_init: torch.Tensor,
-                 t_start: float = 1.0) -> torch.Tensor:
+                 t_start: float = 1.0, z_warp: torch.Tensor | None = None) -> torch.Tensor:
     """Integrate from t_start to 0 in `steps` equal Euler steps. z_init must be at level t_start."""
     z = z_init
     ts = torch.linspace(t_start, 0.0, steps + 1, device=z.device)
     for i in range(steps):
         t = ts[i].expand(z.shape[0])
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            v = model(z, t, ctx, chase_rays, z_prev_in, tau).float()
+            v = model(z, t, ctx, chase_rays, z_prev_in, tau, z_warp=z_warp).float()
         z = z + (ts[i + 1] - ts[i]) * v
     return z
