@@ -1,0 +1,34 @@
+[project]
+name = "realityview"
+version = "0.0.1"
+description = "Reality View for a legged robot: a generated third-person chase-camera view from on-board cameras (GrandTour / ANYmal-D)."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Mo Avazpour" }]
+dependencies = [
+    "numpy",
+    "zarr<3",
+    "pyyaml",
+    "scipy",
+    "opencv-python-headless",
+    "pillow",
+    "matplotlib",
+    "imageio",
+    "imageio-ffmpeg",
+    "plyfile",
+    "tqdm",
+]
+
+[project.optional-dependencies]
+# Rendering training targets from the splats. Install torch for your CUDA first, e.g.
+#   uv pip install torch==2.4.1 --index-url https://download.pytorch.org/whl/cu124
+#   uv pip install gsplat --index-url https://docs.gsplat.studio/whl/pt24cu124
+render = ["torch", "gsplat"]
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,57 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.uv-cache/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# --- Local tools / logs on the server ---
+tools/
+logs/
+
+# --- ALL data: never commit dataset files, extracted images, splats or renders ---
+data/
+extracted/
+outputs/
+raw/
+checkpoints/
+wandb/
+runs/
+*.tar
+*.zarr
+*.ply
+*.splat
+*.ckpt
+*.pt
+*.pth
+*.safetensors
+*.npy
+*.npz
+*.h5
+*.hdf5
+*.mcap
+*.bag
+*.db3
+*.mp4
+*.avi
+*.mov
+*.png
+*.jpg
+*.jpeg
+!docs/assets/*.png
+!docs/assets/*.jpg
+
+# --- Editors / OS ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.claude/settings.local.json
