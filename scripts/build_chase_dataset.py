@@ -95,13 +95,27 @@ def assign_slices(points: np.ndarray, cams: dict[str, np.ndarray]):
 
 
 # ------------------------------------------------------------------ inputs (CPU, parallel)
-def _write_inputs(args):
-    idx, out_root = args
+def match_cameras(max_dt: float = 0.005) -> dict[str, np.ndarray]:
+    """For every hdr_front frame, the index of the same-time frame in each HDR camera
+    (-1 if a camera has no image within max_dt seconds, e.g. a dropped last frame)."""
+    tf = timestamps("hdr_front")
+    out = {}
     for cam in HDR_CAMERAS:
+        tc = timestamps(cam)
+        j = np.clip(np.searchsorted(tc, tf), 1, len(tc) - 1)
+        j = np.where(np.abs(tc[j - 1] - tf) < np.abs(tc[j] - tf), j - 1, j)
+        out[cam] = np.where(np.abs(tc[j] - tf) <= max_dt, j, -1)
+    return out
+
+
+def _write_inputs(args):
+    """Save the three camera images of one frame, named by the hdr_front index."""
+    idx, cam_idx, out_root = args
+    for cam, ci in zip(HDR_CAMERAS, cam_idx):
         p = Path(out_root) / "inputs" / cam / f"{idx:06d}.jpg"
         if p.exists():
             continue
-        buf = np.frombuffer(reader(cam).read_bytes(idx), np.uint8)
+        buf = np.frombuffer(reader(cam).read_bytes(int(ci)), np.uint8)
         img = cv2.imdecode(buf, cv2.IMREAD_REDUCED_COLOR_2)  # fast 1/2 decode -> 960x640
         img = cv2.resize(img, (IN_W, IN_H), interpolation=cv2.INTER_AREA)
         cv2.imwrite(str(p), img, [cv2.IMWRITE_JPEG_QUALITY, 92])
@@ -150,14 +164,17 @@ def main() -> None:
     cams = slice_cameras()
     slices, sdist = assign_slices(T_base[:, :3, 3], cams)
 
-    sel = np.arange(len(ts))
+    cam_match = match_cameras()
+    complete = np.all([cam_match[c] >= 0 for c in HDR_CAMERAS], axis=0)
+    print(f"frames with all 3 cameras: {complete.sum()} / {len(ts)}")
+    sel = np.where(complete)[0]
     if args.limit:
-        sel = np.linspace(0, len(ts) - 1, args.limit).round().astype(int)
+        sel = sel[np.linspace(0, len(sel) - 1, args.limit).round().astype(int)]
 
     # -------- inputs (CPU, parallel)
+    jobs = [(int(i), [int(cam_match[c][i]) for c in HDR_CAMERAS], str(out)) for i in sel]
     with ProcessPoolExecutor(args.workers) as ex:
-        list(tqdm(ex.map(_write_inputs, [(int(i), str(out)) for i in sel], chunksize=16),
-                  total=len(sel), desc="inputs"))
+        list(tqdm(ex.map(_write_inputs, jobs, chunksize=16), total=len(sel), desc="inputs"))
 
     # -------- targets (GPU), one slice loaded at a time
     meta = {}
@@ -179,7 +196,8 @@ def main() -> None:
                                 alpha=(alpha * 255 + 0.5).astype(np.uint8),
                                 robot_mask=mask)
             meta[i] = dict(
-                idx=i, mission=MISSION, t=float(ts[i]), t_rel=float(ts[i] - ts[0]),
+                idx=i, mission=MISSION, cam_idx=[int(cam_match[c][i]) for c in HDR_CAMERAS],
+                t=float(ts[i]), t_rel=float(ts[i] - ts[0]),
                 slice=name, slice_dist_m=round(float(sdist[i]), 3),
                 alpha_mean=round(float(alpha.mean()), 4),
                 T_splat_base=T_base[i].round(6).tolist(), T_splat_chase=T_chase[i].round(6).tolist(),

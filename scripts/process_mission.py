@@ -97,10 +97,20 @@ def main() -> None:
         if counts[c] != len(ts[c]):
             qa["problems"].append(f"{c}: {counts[c]} images vs {len(ts[c])} timestamps")
     qa["n_images"] = counts
-    n = min(len(v) for v in ts.values())
-    qa["hdr_sync_max_ms"] = round(float(max(np.abs(ts["hdr_front"][:n] - ts[c][:n]).max() for c in ts)) * 1e3, 3)
-    if qa["hdr_sync_max_ms"] > 1.0:
-        qa["warnings"].append(f"HDR cameras not synced: max {qa['hdr_sync_max_ms']} ms")
+    # match by timestamp (a camera can drop a frame); report how many front frames have all 3
+    tf = ts["hdr_front"]
+    worst, complete = 0.0, np.ones(len(tf), bool)
+    for c in ("hdr_left", "hdr_right"):
+        j = np.clip(np.searchsorted(ts[c], tf), 1, len(ts[c]) - 1)
+        dt = np.minimum(np.abs(ts[c][j - 1] - tf), np.abs(ts[c][j] - tf))
+        complete &= dt <= 0.005
+        worst = max(worst, float(dt[dt <= 0.005].max()))
+    qa["hdr_sync_max_ms"] = round(worst * 1e3, 3)
+    qa["frames_with_all_cams"] = int(complete.sum())
+    if complete.mean() < 0.99:
+        qa["warnings"].append(f"{(~complete).sum()} front frames have no matching left/right image")
+    if worst > 0.001:
+        qa["warnings"].append(f"HDR cameras not hardware-synced: up to {qa['hdr_sync_max_ms']} ms")
     if qa["problems"]:
         qa["status"] = "FAIL"
         json.dump(qa, open(ds / "qa.json", "w"), indent=1)
@@ -109,12 +119,19 @@ def main() -> None:
 
     # 4-5. dataset + features
     py = sys.executable
-    t = time.time()
-    run([py, "scripts/build_chase_dataset.py", "--out", str(ds)], env, log)
-    qa["timing_s"]["build_dataset"] = round(time.time() - t, 1)
-    t = time.time()
-    run([py, "scripts/precompute_features.py", "--dataset", str(ds), "--skip-dino"], env, log)
-    qa["timing_s"]["features"] = round(time.time() - t, 1)
+    try:
+        t = time.time()
+        run([py, "scripts/build_chase_dataset.py", "--out", str(ds)], env, log)
+        qa["timing_s"]["build_dataset"] = round(time.time() - t, 1)
+        t = time.time()
+        run([py, "scripts/precompute_features.py", "--dataset", str(ds), "--skip-dino"], env, log)
+        qa["timing_s"]["features"] = round(time.time() - t, 1)
+    except subprocess.CalledProcessError as ex:  # record and move on; see process.log
+        qa["problems"].append(f"step failed: {' '.join(ex.cmd[1:3])} (see process.log)")
+        qa["status"] = "FAIL"
+        json.dump(qa, open(ds / "qa.json", "w"), indent=1)
+        print(json.dumps(qa))
+        return
 
     # 6. QA
     info = json.load(open(ds / "info.json"))
