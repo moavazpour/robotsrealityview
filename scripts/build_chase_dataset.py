@@ -6,7 +6,7 @@ For every synchronized HDR frame t of the mission:
   target  : a splat render (teacher) from a virtual chase camera behind and
             above the robot, 256x256 PNG, plus depth [m] and alpha as aux data
             and a mask of where the robot would be (the splats have no robot).
-  meta    : timestamp, train/val split, splat slice used, robot + chase poses.
+  meta    : timestamp, splat slice used, robot + chase poses (split: split.json).
 
 Chase camera (gravity-aligned, smoothed so it doesn't shake with the gait):
   heading = robot yaw, Gaussian-smoothed over time (sigma --smooth-yaw s)
@@ -40,38 +40,40 @@ import torch
 from scipy.ndimage import gaussian_filter1d
 from tqdm import tqdm
 
-from realityview.grandtour import (HDR_CAMERAS, T_SPLAT_DLIO, camera_info, static_tf,
+from realityview.grandtour import (HDR_CAMERAS, camera_info, fit_splat_from_dlio, static_tf,
                                    timestamps, trajectory)
 from realityview.images import reader
 from realityview.paths import MISSION, WORK_DIR
 from realityview.render import ROBOT_BOX, SplatRenderer, look_at, pinhole_K, project_points
-from realityview.splats import frame_time, load_transforms, slice_dirs
+from realityview.splats import load_transforms, slice_dirs
 
 GL2CV = np.diag([1.0, -1.0, -1.0, 1.0])
-WORLD_UP = np.array([0.0, 0.0, -1.0])  # splat world is z-down
 IN_W, IN_H = 512, 341                   # stored input size (1920x1280 / 3.75)
 
 
 # ------------------------------------------------------------------ geometry
-def robot_poses(t: np.ndarray) -> np.ndarray:
+def robot_poses(t: np.ndarray, T_splat_dlio: np.ndarray) -> np.ndarray:
     """T_splat_base for each timestamp."""
     T_hesai_base = np.linalg.inv(static_tf("hesai_lidar"))
-    return T_SPLAT_DLIO @ trajectory("dlio_map_odometry").at(t) @ T_hesai_base
+    return T_splat_dlio @ trajectory("dlio_map_odometry").at(t) @ T_hesai_base
 
 
-def chase_poses(T_base: np.ndarray, fps: float, back: float, up: float, ahead: float,
+def chase_poses(T_base: np.ndarray, world_up: np.ndarray, fps: float, back: float, up: float, ahead: float,
                 smooth_yaw_s: float, smooth_pos_s: float) -> np.ndarray:
+    # orthonormal basis (e1, e2) of the horizontal plane
+    e1 = np.cross(world_up, [1.0, 0, 0] if abs(world_up[0]) < 0.9 else [0, 1.0, 0])
+    e1 /= np.linalg.norm(e1)
+    e2 = np.cross(world_up, e1)
     fwd = T_base[:, :3, 0]
-    fwd = fwd - np.outer(fwd @ WORLD_UP, WORLD_UP)
-    yaw = np.unwrap(np.arctan2(fwd[:, 1], fwd[:, 0]))
+    yaw = np.unwrap(np.arctan2(fwd @ e2, fwd @ e1))
     yaw = gaussian_filter1d(yaw, smooth_yaw_s * fps, mode="nearest")
-    heading = np.stack([np.cos(yaw), np.sin(yaw), np.zeros_like(yaw)], 1)
+    heading = np.cos(yaw)[:, None] * e1 + np.sin(yaw)[:, None] * e2
     pos = T_base[:, :3, 3]
     pos_s = gaussian_filter1d(pos, smooth_pos_s * fps, axis=0, mode="nearest")
     out = np.empty_like(T_base)
     for i in range(len(T_base)):
-        eye = pos_s[i] - back * heading[i] + up * WORLD_UP
-        out[i] = look_at(eye, pos_s[i] + ahead * heading[i], WORLD_UP)
+        eye = pos_s[i] - back * heading[i] + up * world_up
+        out[i] = look_at(eye, pos_s[i] + ahead * heading[i], world_up)
     return out
 
 
@@ -90,11 +92,6 @@ def assign_slices(points: np.ndarray, cams: dict[str, np.ndarray]):
     dist = np.stack([np.linalg.norm(points[:, None] - cams[n][None], axis=2).min(1) for n in names], 1)
     best = dist.argmin(1)
     return [names[b] for b in best], dist[np.arange(len(points)), best]
-
-
-def split_of(t_rel: float, block_s: float = 30.0, every: int = 5) -> str:
-    """Time blocks of 30 s; every 5th block is validation (~20 %)."""
-    return "val" if int(t_rel // block_s) % every == every - 1 else "train"
 
 
 # ------------------------------------------------------------------ inputs (CPU, parallel)
@@ -143,8 +140,12 @@ def main() -> None:
     # -------- poses for ALL frames (smoothing needs the full sequence)
     ts = timestamps("hdr_front")
     fps = 1.0 / np.median(np.diff(ts))
-    T_base = robot_poses(ts)
-    T_chase = chase_poses(T_base, fps, args.back, args.up, args.look_ahead, args.smooth_yaw, args.smooth_pos)
+    T_splat_dlio, fit = fit_splat_from_dlio()
+    print("splat<-dlio fit:", fit)
+    world_up = T_splat_dlio[:3, :3] @ np.array([0.0, 0.0, 1.0])  # dlio_map is gravity-aligned, z up
+    T_base = robot_poses(ts, T_splat_dlio)
+    T_chase = chase_poses(T_base, world_up, fps, args.back, args.up, args.look_ahead, args.smooth_yaw,
+                          args.smooth_pos)
     K = pinhole_K(args.res, args.res, args.fov)
     cams = slice_cameras()
     slices, sdist = assign_slices(T_base[:, :3, 3], cams)
@@ -178,7 +179,7 @@ def main() -> None:
                                 alpha=(alpha * 255 + 0.5).astype(np.uint8),
                                 robot_mask=mask)
             meta[i] = dict(
-                idx=i, t=float(ts[i]), t_rel=float(ts[i] - ts[0]), split=split_of(ts[i] - ts[0]),
+                idx=i, mission=MISSION, t=float(ts[i]), t_rel=float(ts[i] - ts[0]),
                 slice=name, slice_dist_m=round(float(sdist[i]), 3),
                 alpha_mean=round(float(alpha.mean()), 4),
                 T_splat_base=T_base[i].round(6).tolist(), T_splat_chase=T_chase[i].round(6).tolist(),
@@ -194,19 +195,18 @@ def main() -> None:
     in_scale = IN_W / 1920
     info = dict(
         version="chase_v0", mission=MISSION, git=git_rev(), n_frames=len(meta),
-        n_train=sum(m["split"] == "train" for m in meta.values()),
-        n_val=sum(m["split"] == "val" for m in meta.values()),
         fps=float(fps),
+        T_splat_dlio=T_splat_dlio.round(6).tolist(), pose_fit=fit, world_up=world_up.round(6).tolist(),
         target=dict(res=args.res, hfov_deg=args.fov, K=K.tolist(), back_m=args.back, up_m=args.up,
                     look_ahead_m=args.look_ahead, smooth_yaw_s=args.smooth_yaw, smooth_pos_s=args.smooth_pos,
-                    world="splat world (dlio_map rotated 180 deg about x, z down), metres",
+                    world="splat world (= T_splat_dlio @ dlio_map), metres",
                     pose_convention="T_splat_chase: camera-to-world, OpenCV camera axes",
                     aux="depth float16 [m] (0 where empty), alpha uint8 0-255, robot_mask uint8 0/1"),
         inputs={c: dict(size=[IN_W, IN_H], model="equidistant fisheye (raw, not undistorted)",
                         K=(camera_info(c).K * np.array([[in_scale], [in_scale], [1]])).tolist(),
                         D=camera_info(c).D.tolist(), T_base_cam=camera_info(c).T_base_cam.round(6).tolist())
                 for c in HDR_CAMERAS},
-        split="30 s time blocks, every 5th block = val (beware: revisited places appear in both)",
+        split="see split.json (scripts/make_split.py) or whole held-out missions",
     )
     with open(out / "info.json", "w") as f:
         json.dump(info, f, indent=1)
@@ -222,7 +222,7 @@ def main() -> None:
         m = np.load(out / "target/aux" / f"{i:06d}.npz")["robot_mask"]
         tgt[m > 0] = (0.5 * tgt[m > 0] + [0, 70, 127]).astype(np.uint8)
         row = np.concatenate(ins + [tgt], 1)
-        cv2.putText(row, f"#{i} {meta[i]['split']} {meta[i]['slice']}", (8, 22),
+        cv2.putText(row, f"#{i} {meta[i]['slice']}", (8, 22),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2, cv2.LINE_AA)
         rows.append(row)
     cv2.imwrite(str(out / "previews" / "samples.jpg"), np.concatenate(rows, 0), [cv2.IMWRITE_JPEG_QUALITY, 88])
@@ -241,7 +241,7 @@ def main() -> None:
                         cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 2, cv2.LINE_AA)
             w.append_data(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
         w.close()
-    print(json.dumps({k: info[k] for k in ("n_frames", "n_train", "n_val")}), "->", out)
+    print(json.dumps({k: info[k] for k in ("n_frames", "pose_fit")}), "->", out)
 
 
 if __name__ == "__main__":

@@ -125,7 +125,8 @@ POSE_BODY = {
 }
 
 # The splat world frame (splats/*/transforms.json) is the dlio_map frame rotated
-# 180 deg about x (z down). Exact for this mission, identical for all slices.
+# 180 deg about x (z down). Exact for 2024-11-04-10-57-34; for other missions
+# use fit_splat_from_dlio() (build_chase_dataset.py does) and check its residual.
 T_SPLAT_DLIO = np.diag([1.0, -1.0, -1.0, 1.0])
 
 
@@ -143,3 +144,47 @@ def trajectory(name: str = "dlio_map_odometry") -> Trajectory:
         quat=g["pose_orien"][:],
         frame=g.attrs.get("frame_id", ""),
     )
+
+
+def rigid_fit(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Umeyama without scale: R, t minimizing |R a + t - b| (proper rotation)."""
+    ma, mb = a.mean(0), b.mean(0)
+    U, _, Vt = np.linalg.svd((b - mb).T @ (a - ma))
+    S = np.diag([1, 1, np.sign(np.linalg.det(U @ Vt))])
+    R = U @ S @ Vt
+    return R, mb - R @ ma
+
+
+def fit_splat_from_dlio() -> tuple[np.ndarray, dict]:
+    """Fit T_splat_dlio for the current mission from all splat training cameras.
+
+    Predicts each hdr_front training camera as dlio(t) @ T_hesai_cam and fits one
+    rigid transform to the transforms.json poses. Returns (4x4, residual stats);
+    small residuals also confirm the tf.yaml reading and the DLIO body frame.
+    """
+    from .splats import frame_time, load_transforms, slice_dirs  # local import: avoid cycle
+
+    gl2cv = np.diag([1.0, -1.0, -1.0, 1.0])
+    T_hesai_cam = np.linalg.inv(static_tf("hesai_lidar")) @ static_tf("hdr_front")
+    traj = trajectory("dlio_map_odometry")
+    ts, gt = [], []
+    for d in slice_dirs():
+        for f in load_transforms(d)["frames"]:
+            if "hdr_front" in f["file_path"]:
+                ts.append(frame_time(f))
+                gt.append(np.array(f["transform_matrix"]) @ gl2cv)
+    ts, gt = np.array(ts), np.array(gt)
+    inside = (ts >= traj.t[0]) & (ts <= traj.t[-1])
+    ts, gt = ts[inside], gt[inside]
+    pred = traj.at(ts) @ T_hesai_cam
+    R, t = rigid_fit(pred[:, :3, 3], gt[:, :3, 3])
+    T = np.eye(4)
+    T[:3, :3], T[:3, 3] = R, t
+    al = T @ pred
+    pos_err = np.linalg.norm(al[:, :3, 3] - gt[:, :3, 3], axis=1)
+    cos = (np.einsum("nij,nij->n", al[:, :3, :3], gt[:, :3, :3]) - 1) / 2
+    rot_err = np.degrees(np.arccos(np.clip(cos, -1, 1)))
+    stats = dict(n=int(len(ts)), pos_err_mean_m=float(pos_err.mean()), pos_err_max_m=float(pos_err.max()),
+                 rot_err_mean_deg=float(rot_err.mean()), rot_err_max_deg=float(rot_err.max()),
+                 matches_default=bool(np.allclose(T, T_SPLAT_DLIO, atol=1e-3)))
+    return T, stats

@@ -51,6 +51,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dataset", default=str(WORK_DIR / "datasets" / "chase_v0" / MISSION))
     ap.add_argument("--batch", type=int, default=64)
+    ap.add_argument("--skip-dino", action="store_true", help="no dino_tokens.npy (DINOv2 runs online in training)")
     args = ap.parse_args()
 
     root = Path(args.dataset)
@@ -77,20 +78,23 @@ def main() -> None:
                                                   info["target"]["res"], GRID))
 
     # ---- frozen encoders (GPU)
-    dino, vae = load_dino(), load_vae()
-    tok = np.lib.format.open_memmap(out / "dino_tokens.npy", "w+", np.float16, (N, 3, ntok, 384))
+    vae = load_vae()
+    dino = None if args.skip_dino else load_dino()
+    tok = None if args.skip_dino else np.lib.format.open_memmap(out / "dino_tokens.npy", "w+", np.float16,
+                                                                (N, 3, ntok, 384))
     lat = np.lib.format.open_memmap(out / "latents.npy", "w+", np.float16, (N, 4, 32, 32))
     wts = np.lib.format.open_memmap(out / "loss_weight.npy", "w+", np.uint8, (N, 32, 32))
     psnr_rec, n_rec = 0.0, 0
     for s in tqdm(range(0, N, args.batch), desc="features"):
         b = idx[s:s + args.batch]
-        ims = np.stack([[cv2.cvtColor(cv2.resize(cv2.imread(str(root / "inputs" / c / f"{i:06d}.jpg")), (Wd, Hd),
-                                                 interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB) for c in CAMS]
-                        for i in b])  # (B, 3, H, W, 3)
-        x = torch.from_numpy(ims).cuda().permute(0, 1, 4, 2, 3).float().div(255).flatten(0, 1)
-        with torch.autocast("cuda", dtype=torch.bfloat16):
-            t = dino_tokens(dino, x)
-        tok[s:s + len(b)] = t.view(len(b), 3, ntok, 384).float().cpu().numpy().astype(np.float16)
+        if dino is not None:
+            ims = np.stack([[cv2.cvtColor(cv2.resize(cv2.imread(str(root / "inputs" / c / f"{i:06d}.jpg")),
+                                                     (Wd, Hd), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
+                             for c in CAMS] for i in b])  # (B, 3, H, W, 3)
+            x = torch.from_numpy(ims).cuda().permute(0, 1, 4, 2, 3).float().div(255).flatten(0, 1)
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                t = dino_tokens(dino, x)
+            tok[s:s + len(b)] = t.view(len(b), 3, ntok, 384).float().cpu().numpy().astype(np.float16)
 
         tg = np.stack([cv2.cvtColor(cv2.imread(str(root / "target/rgb" / f"{i:06d}.png")), cv2.COLOR_BGR2RGB)
                        for i in b])
@@ -105,7 +109,9 @@ def main() -> None:
             rec = torch.cat([vae_decode(vae, zc) for zc in z.split(16)])
             psnr_rec += float((10 * torch.log10(1 / ((rec - y) ** 2).mean((1, 2, 3)))).sum())
             n_rec += len(b)
-    tok.flush(), lat.flush(), wts.flush()
+    if tok is not None:
+        tok.flush()
+    lat.flush(), wts.flush()
 
     json.dump(dict(idx=idx, cams=list(CAMS), dino_input_hw=[Hd, Wd], dino_grid=[Hd // 14, Wd // 14],
                    latent_scale=0.18215, dit_grid=GRID, latent_std=float(np.asarray(lat).astype(np.float32).std()),
