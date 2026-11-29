@@ -164,6 +164,20 @@ def tokens(dino, im_u8: torch.Tensor, augment: bool = False) -> torch.Tensor:
     return t.view(im_u8.shape[0], 3, -1, t.shape[-1])
 
 
+# ------------------------------------------------------------------ flow source
+# Default: rectified flow from Gaussian noise (t=1) to the target (t=0).
+# Bridge (--bridge): flow from the warp prior (+ a little noise) to the target, i.e.
+#   z_t = (1 - t) z_target + t (z_warp + sigma * eps),   v = (z_warp + sigma * eps) - z_target.
+# Sampling starts AT the warp prior, so the scene structure it carries is kept and the model only
+# learns the correction (objects above the ground, blind spot, sky, shadows).
+BRIDGE = dict(on=False, sigma=0.1, steps=4)
+
+
+def source(eps: torch.Tensor, z_warp: torch.Tensor | None) -> torch.Tensor:
+    """The t = 1 end of the flow for these samples."""
+    return z_warp + BRIDGE["sigma"] * eps if BRIDGE["on"] else eps
+
+
 # ------------------------------------------------------------------ evaluation helpers
 @torch.no_grad()
 def eval_loss(model, d: MultiData, g, tok, seed=1234):
@@ -173,7 +187,7 @@ def eval_loss(model, d: MultiData, g, tok, seed=1234):
         tot = 0.0
         for tv in EVAL_TS:
             z0 = d.lat[g]
-            eps = torch.randn(z0.shape, generator=gen, device="cuda")
+            eps = source(torch.randn(z0.shape, generator=gen, device="cuda"), d.zw(g))
             t = torch.full((len(g),), tv, device="cuda")
             pv = d.prev[1][g]
             has = (pv >= 0) & with_prev
@@ -201,9 +215,9 @@ def gen_cold(model, d, g, tok, steps=20, seed=0):
         q = g[s:s + 32]
         with torch.autocast("cuda", dtype=torch.bfloat16):
             ctx = model.encode_context(tok[s:s + 32], d.rays[d.mis[q]])
-        z = torch.randn((len(q), 4, 32, 32), generator=gen, device="cuda")
+        z = source(torch.randn((len(q), 4, 32, 32), generator=gen, device="cuda"), d.zw(q))
         zs.append(euler_sample(model, ctx, d.chase[q], torch.randn_like(z), torch.ones(len(q), device="cuda"),
-                               steps, z, 1.0, z_warp=d.zw(q)))
+                               BRIDGE["steps"] if BRIDGE["on"] else steps, z, 1.0, z_warp=d.zw(q)))
     return torch.cat(zs)
 
 
@@ -216,7 +230,15 @@ def rollout(model, d, g, tok, s_warm=0.5, warm_steps=3, cold_steps=20, tau_prev=
         with torch.autocast("cuda", dtype=torch.bfloat16):
             ctx = model.encode_context(tok[k:k + 1], d.rays[d.mis[q]])
         eps = torch.randn((1, 4, 32, 32), generator=gen, device="cuda")
-        if prev is None:
+        if BRIDGE["on"]:  # every frame starts at its own warp prior; the previous output conditions it
+            if prev is None:
+                zp, tau = torch.randn_like(eps), torch.ones(1, device="cuda")
+            else:
+                tau = torch.full((1,), tau_prev, device="cuda")
+                zp = noisy(prev, torch.randn((1, 4, 32, 32), generator=gen, device="cuda"), tau)
+            z = euler_sample(model, ctx, d.chase[q], zp, tau, BRIDGE["steps"], source(eps, d.zw(q)), 1.0,
+                             z_warp=d.zw(q))
+        elif prev is None:
             z = euler_sample(model, ctx, d.chase[q], torch.randn_like(eps), torch.ones(1, device="cuda"),
                              cold_steps, eps, 1.0, z_warp=d.zw(q))
         else:
@@ -270,6 +292,9 @@ def main() -> None:
     ap.add_argument("--threads", type=int, default=6)
     ap.add_argument("--augment", action="store_true", help="photometric jitter on inputs (off: hurts colours)")
     ap.add_argument("--warp", action="store_true", help="condition on the ground-plane warp prior (model/warp.py)")
+    ap.add_argument("--bridge", action="store_true", help="flow from the warp prior to the target (needs --warp)")
+    ap.add_argument("--bridge-sigma", type=float, default=0.1)
+    ap.add_argument("--bridge-steps", type=int, default=4, help="Euler steps at evaluation in bridge mode")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--resume", action="store_true")
     args = ap.parse_args()
@@ -298,6 +323,8 @@ def main() -> None:
                 tb.add_scalar(k, v, rec["step"])
 
     dino, vae, metrics = load_dino(), load_vae(), Metrics()
+    BRIDGE.update(on=args.bridge, sigma=args.bridge_sigma, steps=args.bridge_steps)
+    assert not args.bridge or args.warp, "--bridge needs --warp"
     if args.warp:
         assert tr.warp is not None and va.warp is not None, "warp_latents.npy missing (precompute_warp.py)"
     model = ChaseDiT(args.size, warp=args.warp).cuda()
@@ -367,7 +394,7 @@ def main() -> None:
         b = torch.from_numpy(g_np).cuda()
         tok = tokens(dino, im, augment=args.augment)
         z0 = tr.lat[b]
-        eps = torch.randn_like(z0)
+        eps = source(torch.randn_like(z0), tr.zw(b))  # noise, or warp + sigma*noise in bridge mode
         t = sample_t(len(b), "cuda")
         k = int(torch.randint(1, 4, ()).item())
         pv = tr.prev[k][b]
