@@ -122,8 +122,13 @@ def main() -> None:
     py = sys.executable
     try:
         t = time.time()
-        run([py, "scripts/build_chase_dataset.py", "--out", str(ds)], env, log)
-        qa["timing_s"]["build_dataset"] = round(time.time() - t, 1)
+        built = (ds / "info.json").exists() and (ds / "meta.jsonl").exists() and \
+            sum(1 for _ in open(ds / "meta.jsonl")) == qa["frames_with_all_cams"]
+        if built:  # retry after a later step failed: the dataset itself is complete
+            qa["timing_s"]["build_dataset"] = "skipped (already built)"
+        else:
+            run([py, "scripts/build_chase_dataset.py", "--out", str(ds)], env, log)
+            qa["timing_s"]["build_dataset"] = round(time.time() - t, 1)
         t = time.time()
         run([py, "scripts/precompute_features.py", "--dataset", str(ds), "--skip-dino"], env, log)
         qa["timing_s"]["features"] = round(time.time() - t, 1)

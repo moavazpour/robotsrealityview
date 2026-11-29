@@ -99,14 +99,14 @@ def main() -> None:
         tg = np.stack([cv2.cvtColor(cv2.imread(str(root / "target/rgb" / f"{i:06d}.png")), cv2.COLOR_BGR2RGB)
                        for i in b])
         y = torch.from_numpy(tg).cuda().permute(0, 3, 1, 2).float().div(255)
-        z = torch.cat([vae_encode(vae, yc) for yc in y.split(16)])  # chunks: VAE is memory hungry
+        z = torch.cat([vae_encode(vae, yc) for yc in y.split(4)])  # small fp32 chunks: fits next to a training run
         lat[s:s + len(b)] = z.cpu().numpy().astype(np.float16)
         aux = [np.load(root / "target/aux" / f"{i:06d}.npz") for i in b]
         rm = torch.from_numpy(np.stack([a["robot_mask"] for a in aux])).cuda()
         al = torch.from_numpy(np.stack([a["alpha"] for a in aux])).cuda().float() / 255
         wts[s:s + len(b)] = latent_loss_weight(rm, al).cpu().numpy()
         if s % (args.batch * 8) == 0:  # VAE reconstruction quality = ceiling for any latent model
-            rec = torch.cat([vae_decode(vae, zc) for zc in z.split(16)])
+            rec = torch.cat([vae_decode(vae, zc) for zc in z.split(4)])
             psnr_rec += float((10 * torch.log10(1 / ((rec - y) ** 2).mean((1, 2, 3)))).sum())
             n_rec += len(b)
     if tok is not None:
