@@ -31,7 +31,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from train_dit import Metrics, decode  # noqa: E402
-from train_multi import DS_ROOT, MultiData, tokens  # noqa: E402
+from train_multi import BRIDGE, DS_ROOT, MultiData, source, tokens  # noqa: E402
 
 from realityview.model.diffusion import euler_sample, noisy  # noqa: E402
 from realityview.model.dit import ChaseDiT  # noqa: E402
@@ -59,6 +59,9 @@ def cold_sample(model, ctx, chase, z_warp, eps, cold_from_warp: float, steps: in
     s -> 0 in proportionally fewer steps; 0 starts from pure noise."""
     n = len(eps)
     no_prev, ones = torch.randn_like(eps), torch.ones(n, device="cuda")
+    if BRIDGE["on"]:  # bridge model: start at the warp prior itself
+        return euler_sample(model, ctx, chase, no_prev, ones, BRIDGE["steps"], source(eps, z_warp), 1.0,
+                            z_warp=z_warp)
     if cold_from_warp > 0 and z_warp is not None:
         s = cold_from_warp
         z0 = noisy(z_warp, eps, torch.full((n,), s, device="cuda"))
@@ -101,6 +104,11 @@ def run_mission(model, dino, vae, metrics, d: MultiData, k: int, out_dir: Path, 
             if restart:
                 z = cold_sample(model, ctx[j:j + 1], d.chase[q], d.zw(q), eps, cold_from_warp)
                 n_cold += 1
+            elif BRIDGE["on"]:  # bridge: every frame starts at its own warp; previous output conditions it
+                tau = torch.full((1,), tau_prev, device="cuda")
+                zp = noisy(prev_z, torch.randn((1, 4, 32, 32), generator=gen, device="cuda"), tau)
+                z = euler_sample(model, ctx[j:j + 1], d.chase[q], zp, tau, BRIDGE["steps"],
+                                 source(eps, d.zw(q)), 1.0, z_warp=d.zw(q))
             else:
                 tau = torch.full((1,), tau_prev, device="cuda")
                 zp = noisy(prev_z, torch.randn((1, 4, 32, 32), generator=gen, device="cuda"), tau)
@@ -183,6 +191,7 @@ def main() -> None:
     ap.add_argument("--warm-steps", type=int, default=3)
     ap.add_argument("--tau-prev", type=float, default=0.1)
     ap.add_argument("--max-frames", type=int, default=0, help="0 = whole mission")
+    ap.add_argument("--bridge-steps", type=int, default=0, help="Euler steps for bridge models (0 = from config)")
     ap.add_argument("--frame-init", choices=["prev", "warp"], default="prev",
                     help="start point of every non-first frame: previous output or current warp prior")
     ap.add_argument("--cold-from-warp", type=float, default=0.0,
@@ -193,6 +202,8 @@ def main() -> None:
 
     st = torch.load(args.ckpt, map_location="cuda")
     cfg = st["config"]
+    BRIDGE.update(on=cfg.get("bridge", False), sigma=cfg.get("bridge_sigma", 0.1),
+                  steps=args.bridge_steps or cfg.get("bridge_steps", 4))
     model = ChaseDiT(cfg.get("size", "S"), warp=cfg.get("warp", False)).cuda().eval()
     model.load_state_dict(st["ema"])
     d = MultiData(args.val, st["lat_std"])
@@ -206,6 +217,7 @@ def main() -> None:
         r = run_mission(model, dino, vae, metrics, d, k, out_dir, args.video_seconds, args.warm_steps,
                         args.s_warm, args.tau_prev, args.max_frames, args.cold_from_warp, args.frame_init)
         r |= dict(s_warm=args.s_warm, warm_steps=args.warm_steps, tau_prev=args.tau_prev, decoder=args.decoder,
+                  bridge=BRIDGE["on"], bridge_steps=BRIDGE["steps"],
                   cold_from_warp=args.cold_from_warp, frame_init=args.frame_init)
         print(json.dumps({k_: round(v, 4) if isinstance(v, float) else v for k_, v in r.items()}), flush=True)
         results["per_mission"].append(r)
