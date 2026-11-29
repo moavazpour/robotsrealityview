@@ -8,6 +8,8 @@ dist/
 .venv/
 venv/
 .uv-cache/
+.hf-cache/
+.torch-cache/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
