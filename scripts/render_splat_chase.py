@@ -29,60 +29,15 @@ import argparse
 import cv2
 import imageio.v2 as imageio
 import numpy as np
-import torch
-from gsplat import rasterization
 from tqdm import tqdm
 
 from realityview.grandtour import camera_info, timestamps
 from realityview.images import reader
 from realityview.paths import outputs_dir, raw_mission_dir
-from realityview.splats import dataparser_transform, frame_time, load_gaussians, load_transforms
+from realityview.render import SplatRenderer, look_at
+from realityview.splats import frame_time, load_transforms
 
 GL2CV = np.diag([1.0, -1.0, -1.0, 1.0])  # OpenGL cam (x r, y up, z back) <-> OpenCV cam (x r, y down, z fwd)
-
-
-class SplatRenderer:
-    def __init__(self, slice_dir, device="cuda"):
-        g = load_gaussians(slice_dir / "splatfacto" / "splat.ply")
-        T, s = dataparser_transform(slice_dir)
-        assert np.linalg.det(T[:3, :3]) > 0, "dataparser transform is not a proper rotation"
-        self.T_ns_world, self.s = T, s  # p_ns = s * (T @ p_world)
-        f = lambda a: torch.from_numpy(np.ascontiguousarray(a)).float().to(device)
-        self.means = f(g.means)
-        self.quats = f(g.quats / np.linalg.norm(g.quats, axis=1, keepdims=True))
-        self.scales = torch.exp(f(g.scales))
-        self.opac = torch.sigmoid(f(g.opacities))
-        self.sh = torch.cat([f(g.sh_dc)[:, None], f(g.sh_rest)], 1)  # (N, 16, 3)
-        self.device = device
-
-    def render(self, T_world_cam_cv: np.ndarray, K: np.ndarray, w: int, h: int) -> np.ndarray:
-        """RGB float image in [0,1] from an OpenCV-convention camera-to-world pose."""
-        V = np.linalg.inv(T_world_cam_cv)  # world -> cam
-        R_inv = self.T_ns_world[:3, :3].T
-        b = -R_inv @ self.T_ns_world[:3, 3]  # p_world = R_inv p_ns / s + b
-        Vns = np.eye(4)
-        Vns[:3, :3] = V[:3, :3] @ R_inv
-        Vns[:3, 3] = self.s * (V[:3, :3] @ b + V[:3, 3])  # camera coords scaled by s (projection unchanged)
-        t = lambda a: torch.tensor(a, dtype=torch.float32, device=self.device)[None]
-        img, _, _ = rasterization(
-            self.means, self.quats, self.scales, self.opac, self.sh,
-            viewmats=t(Vns), Ks=t(K), width=w, height=h, sh_degree=3,
-            near_plane=0.01, far_plane=1e3,
-        )
-        return img[0].clamp(0, 1).cpu().numpy()  # black background
-
-
-def look_at(eye: np.ndarray, target: np.ndarray, up: np.ndarray) -> np.ndarray:
-    """OpenCV-convention camera-to-world pose."""
-    z = target - eye
-    z /= np.linalg.norm(z)
-    x = np.cross(z, up)
-    x /= np.linalg.norm(x)
-    y = np.cross(z, x)
-    T = np.eye(4)
-    T[:3, :3] = np.stack([x, y, z], 1)
-    T[:3, 3] = eye
-    return T
 
 
 def psnr(a: np.ndarray, b: np.ndarray, mask: np.ndarray) -> float:

@@ -19,6 +19,7 @@ logs/
 
 # --- ALL data: never commit dataset files, extracted images, splats or renders ---
 data/
+datasets/
 extracted/
 outputs/
 raw/
