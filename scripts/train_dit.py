@@ -100,13 +100,14 @@ class Metrics:
         pred = pred * m + tgt * (1 - m)  # masked pixels don't count
         mse = ((pred - tgt) ** 2 * m).sum((1, 2, 3)) / (m.sum((1, 2, 3)) * 3).clamp_min(1)
         psnr = 10 * torch.log10(1 / mse.clamp_min(1e-10))
-        ss = self.ssim(pred, tgt, data_range=1.0, reduction="none")
+        ss = torch.cat([self.ssim(a, b, data_range=1.0, reduction="none")
+                        for a, b in zip(pred.split(16), tgt.split(16))])  # chunks: memory
         lp = torch.cat([self.lp(a * 2 - 1, b * 2 - 1).flatten() for a, b in zip(pred.split(16), tgt.split(16))])
         return dict(psnr=float(psnr.mean()), ssim=float(ss.mean()), lpips=float(lp.mean()))
 
 
 def decode(vae, z_norm, lat_std):
-    return torch.cat([vae_decode(vae, zc * lat_std) for zc in z_norm.split(16)])
+    return torch.cat([vae_decode(vae, zc * lat_std) for zc in z_norm.split(4)])  # small chunks: fits next to training
 
 
 # ------------------------------------------------------------------ evaluation

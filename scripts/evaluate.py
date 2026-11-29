@@ -53,8 +53,22 @@ def robot_outline(img: np.ndarray, T_base, T_chase, K) -> np.ndarray:
 
 
 @torch.no_grad()
+def cold_sample(model, ctx, chase, z_warp, eps, cold_from_warp: float, steps: int = 20):
+    """First frame / no history. cold_from_warp = s > 0 starts from the warp prior noised to level s
+    (like a warm start, with the geometric preview in place of the previous output) and integrates
+    s -> 0 in proportionally fewer steps; 0 starts from pure noise."""
+    n = len(eps)
+    no_prev, ones = torch.randn_like(eps), torch.ones(n, device="cuda")
+    if cold_from_warp > 0 and z_warp is not None:
+        s = cold_from_warp
+        z0 = noisy(z_warp, eps, torch.full((n,), s, device="cuda"))
+        return euler_sample(model, ctx, chase, no_prev, ones, max(2, round(steps * s)), z0, s, z_warp=z_warp)
+    return euler_sample(model, ctx, chase, no_prev, ones, steps, eps, 1.0, z_warp=z_warp)
+
+
+@torch.no_grad()
 def run_mission(model, dino, vae, metrics, d: MultiData, k: int, out_dir: Path, video_s: float,
-                warm_steps=3, s_warm=0.5, tau_prev=0.1, max_frames=0):
+                warm_steps=3, s_warm=0.5, tau_prev=0.1, max_frames=0, cold_from_warp=0.0):
     m = d.missions[k]
     meta = {r["idx"]: r for r in map(json.loads, open(DS_ROOT / m / "meta.jsonl"))}
     K = np.array(json.load(open(DS_ROOT / m / "info.json"))["target"]["K"])
@@ -85,8 +99,7 @@ def run_mission(model, dino, vae, metrics, d: MultiData, k: int, out_dir: Path, 
             eps = torch.randn((1, 4, 32, 32), generator=gen, device="cuda")
             restart = prev_z is None or t_all[s + j] - prev_t > 0.3
             if restart:
-                z = euler_sample(model, ctx[j:j + 1], d.chase[q], torch.randn_like(eps),
-                                 torch.ones(1, device="cuda"), 20, eps, 1.0, z_warp=d.zw(q))
+                z = cold_sample(model, ctx[j:j + 1], d.chase[q], d.zw(q), eps, cold_from_warp)
                 n_cold += 1
             else:
                 tau = torch.full((1,), tau_prev, device="cuda")
@@ -150,8 +163,7 @@ def run_mission(model, dino, vae, metrics, d: MultiData, k: int, out_dir: Path, 
         with torch.autocast("cuda", dtype=torch.bfloat16):
             ctx = model.encode_context(tokc[i:i + 32], d.rays[d.mis[q]])
         z = torch.randn((len(q), 4, 32, 32), generator=gen, device="cuda")
-        zs.append(euler_sample(model, ctx, d.chase[q], torch.randn_like(z), torch.ones(len(q), device="cuda"),
-                               20, z, 1.0, z_warp=d.zw(q)))
+        zs.append(cold_sample(model, ctx, d.chase[q], d.zw(q), z, cold_from_warp))
     rc = metrics(decode(vae, torch.cat(zs), d.lat_std), d.target_imgs(gc), d.w[gct])
     res |= {f"cold_{k_}": v for k_, v in rc.items()}
     rv = metrics(decode(vae, d.lat[gct], d.lat_std), d.target_imgs(gc), d.w[gct])
@@ -168,6 +180,8 @@ def main() -> None:
     ap.add_argument("--warm-steps", type=int, default=3)
     ap.add_argument("--tau-prev", type=float, default=0.1)
     ap.add_argument("--max-frames", type=int, default=0, help="0 = whole mission")
+    ap.add_argument("--cold-from-warp", type=float, default=0.0,
+                    help="start cold frames from the warp prior noised to this level (0 = from pure noise)")
     ap.add_argument("--tag", default="", help="output sub-folder, e.g. for parameter sweeps")
     ap.add_argument("--decoder", choices=["vae", "taesd"], default="vae", help="latent -> image decoder")
     args = ap.parse_args()
@@ -185,8 +199,9 @@ def main() -> None:
                    per_mission=[])
     for k in range(len(args.val)):
         r = run_mission(model, dino, vae, metrics, d, k, out_dir, args.video_seconds, args.warm_steps,
-                        args.s_warm, args.tau_prev, args.max_frames)
-        r |= dict(s_warm=args.s_warm, warm_steps=args.warm_steps, tau_prev=args.tau_prev, decoder=args.decoder)
+                        args.s_warm, args.tau_prev, args.max_frames, args.cold_from_warp)
+        r |= dict(s_warm=args.s_warm, warm_steps=args.warm_steps, tau_prev=args.tau_prev, decoder=args.decoder,
+                  cold_from_warp=args.cold_from_warp)
         print(json.dumps({k_: round(v, 4) if isinstance(v, float) else v for k_, v in r.items()}), flush=True)
         results["per_mission"].append(r)
     w = np.array([r["n_frames"] for r in results["per_mission"]], float)
