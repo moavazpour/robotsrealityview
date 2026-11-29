@@ -68,7 +68,7 @@ def cold_sample(model, ctx, chase, z_warp, eps, cold_from_warp: float, steps: in
 
 @torch.no_grad()
 def run_mission(model, dino, vae, metrics, d: MultiData, k: int, out_dir: Path, video_s: float,
-                warm_steps=3, s_warm=0.5, tau_prev=0.1, max_frames=0, cold_from_warp=0.0):
+                warm_steps=3, s_warm=0.5, tau_prev=0.1, max_frames=0, cold_from_warp=0.0, frame_init="prev"):
     m = d.missions[k]
     meta = {r["idx"]: r for r in map(json.loads, open(DS_ROOT / m / "meta.jsonl"))}
     K = np.array(json.load(open(DS_ROOT / m / "info.json"))["target"]["K"])
@@ -104,8 +104,11 @@ def run_mission(model, dino, vae, metrics, d: MultiData, k: int, out_dir: Path, 
             else:
                 tau = torch.full((1,), tau_prev, device="cuda")
                 zp = noisy(prev_z, torch.randn((1, 4, 32, 32), generator=gen, device="cuda"), tau)
+                # start point: previous output (classic warm start) or the current frame's warp prior;
+                # the previous output is always given as temporal conditioning (zp)
+                base = d.zw(q) if (frame_init == "warp" and d.warp is not None) else prev_z
                 z = euler_sample(model, ctx[j:j + 1], d.chase[q], zp, tau, warm_steps,
-                                 noisy(prev_z, eps, torch.tensor([s_warm], device="cuda")), s_warm,
+                                 noisy(base, eps, torch.tensor([s_warm], device="cuda")), s_warm,
                                  z_warp=d.zw(q))
             zs.append(z)
             prev_z, prev_t = z, t_all[s + j]
@@ -180,6 +183,8 @@ def main() -> None:
     ap.add_argument("--warm-steps", type=int, default=3)
     ap.add_argument("--tau-prev", type=float, default=0.1)
     ap.add_argument("--max-frames", type=int, default=0, help="0 = whole mission")
+    ap.add_argument("--frame-init", choices=["prev", "warp"], default="prev",
+                    help="start point of every non-first frame: previous output or current warp prior")
     ap.add_argument("--cold-from-warp", type=float, default=0.0,
                     help="start cold frames from the warp prior noised to this level (0 = from pure noise)")
     ap.add_argument("--tag", default="", help="output sub-folder, e.g. for parameter sweeps")
@@ -199,9 +204,9 @@ def main() -> None:
                    per_mission=[])
     for k in range(len(args.val)):
         r = run_mission(model, dino, vae, metrics, d, k, out_dir, args.video_seconds, args.warm_steps,
-                        args.s_warm, args.tau_prev, args.max_frames, args.cold_from_warp)
+                        args.s_warm, args.tau_prev, args.max_frames, args.cold_from_warp, args.frame_init)
         r |= dict(s_warm=args.s_warm, warm_steps=args.warm_steps, tau_prev=args.tau_prev, decoder=args.decoder,
-                  cold_from_warp=args.cold_from_warp)
+                  cold_from_warp=args.cold_from_warp, frame_init=args.frame_init)
         print(json.dumps({k_: round(v, 4) if isinstance(v, float) else v for k_, v in r.items()}), flush=True)
         results["per_mission"].append(r)
     w = np.array([r["n_frames"] for r in results["per_mission"]], float)
