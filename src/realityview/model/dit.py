@@ -1,10 +1,18 @@
-"""Minimal Diffusion Transformer (DiT) with cross-attention to camera tokens.
+"""ChaseDiT: Diffusion Transformer for the chase-camera view.
 
-Prototype for benchmarking and the first training run:
-  - input: noisy target latent (4 x 32 x 32 for a 256x256 image through the SD VAE),
-    concatenated with the previous output latent (warm start / temporal context)
-  - conditioning: timestep (adaLN-Zero, as in DiT) + camera tokens via cross-attention
-    (e.g. 3 cameras x 256 DINOv2 ViT-S/14 tokens x 384 dims, plus a camera-id embedding)
+Inputs per sample
+  z_t          (B, 4, 32, 32)   noisy target latent at flow time t
+  t            (B,)             flow time in [0, 1] (0 = data, 1 = noise)
+  cam_tokens   (B, 3, 330, 384) frozen DINOv2 tokens of the left/front/right HDR images
+  cam_rays     (3, 330, 3)      calibration: unit ray direction of every input token, robot base frame
+  chase_rays   (B, 256, 6)      virtual camera: Plücker ray (d, o x d) of every DiT token, base frame
+  z_prev       (B, 4, 32, 32)   previous-frame latent, noise-augmented to level tau
+  tau          (B,)             noise level of z_prev (1 = no information / first frame)
+
+Conditioning paths
+  - camera tokens + linear(ray dir) + camera-id embedding  -> keys/values of cross-attention
+  - DiT tokens   = patchify(concat(z_t, z_prev)) + learned pos + linear(chase Plücker ray)
+  - t and tau    -> sinusoidal embeddings -> MLP -> adaLN-Zero modulation of every block
 """
 
 from __future__ import annotations
@@ -63,27 +71,27 @@ class Block(nn.Module):
 
 
 class ChaseDiT(nn.Module):
-    """DiT over latent patches, conditioned on camera tokens."""
-
     CONFIGS = {
         "S": dict(dim=384, depth=12, heads=6),
         "B": dict(dim=768, depth=12, heads=12),
     }
 
     def __init__(self, size: str = "S", latent_ch: int = 4, latent_hw: int = 32, patch: int = 2,
-                 ctx_dim: int = 384, n_cams: int = 3, warm_start: bool = True):
+                 ctx_dim: int = 384, n_cams: int = 3):
         super().__init__()
         cfg = self.CONFIGS[size]
         dim = cfg["dim"]
-        self.patch, self.latent_ch, self.hw = patch, latent_ch, latent_hw
-        in_ch = latent_ch * (2 if warm_start else 1)
-        self.warm_start = warm_start
-        self.embed = nn.Conv2d(in_ch, dim, patch, patch)
+        self.size, self.patch, self.latent_ch, self.hw = size, patch, latent_ch, latent_hw
+        self.embed = nn.Conv2d(2 * latent_ch, dim, patch, patch)  # [z_t, z_prev]
         n = (latent_hw // patch) ** 2
         self.pos = nn.Parameter(torch.zeros(1, n, dim))
         nn.init.normal_(self.pos, std=0.02)
+        self.chase_ray = nn.Linear(6, dim)          # virtual camera pose + intrinsics
+        self.cam_ray = nn.Linear(3, ctx_dim)        # input camera calibration
+        self.cam_id = nn.Parameter(torch.zeros(n_cams, 1, ctx_dim))
+        self.ctx_norm = nn.LayerNorm(ctx_dim)
         self.t_mlp = nn.Sequential(nn.Linear(256, dim), nn.SiLU(), nn.Linear(dim, dim))
-        self.cam_emb = nn.Parameter(torch.zeros(n_cams, 1, ctx_dim))
+        self.tau_mlp = nn.Sequential(nn.Linear(256, dim), nn.SiLU(), nn.Linear(dim, dim))
         self.blocks = nn.ModuleList(Block(dim, cfg["heads"], ctx_dim) for _ in range(cfg["depth"]))
         self.norm = nn.LayerNorm(dim, elementwise_affine=False, eps=1e-6)
         self.final_ada = nn.Sequential(nn.SiLU(), nn.Linear(dim, 2 * dim))
@@ -91,15 +99,16 @@ class ChaseDiT(nn.Module):
         nn.init.zeros_(self.out.weight)
         nn.init.zeros_(self.out.bias)
 
-    def forward(self, z_t, t, cam_tokens, z_prev=None):
-        """z_t: (B, 4, H, W) noisy latent; t: (B,) in [0, 1];
-        cam_tokens: (B, n_cams, T, ctx_dim); z_prev: (B, 4, H, W) previous-frame latent."""
+    def encode_context(self, cam_tokens, cam_rays):
+        """(B, 3, T, C) tokens + (3, T, 3) rays -> (B, 3*T, C). Reusable across denoising steps."""
+        ctx = cam_tokens.float() + self.cam_ray(cam_rays)[None] + self.cam_id[None]
+        return self.ctx_norm(ctx.flatten(1, 2))
+
+    def forward(self, z_t, t, ctx, chase_rays, z_prev, tau):
         B = z_t.shape[0]
-        if self.warm_start:
-            z_t = torch.cat([z_t, z_prev if z_prev is not None else torch.zeros_like(z_t)], 1)
-        x = self.embed(z_t).flatten(2).transpose(1, 2) + self.pos
-        c = self.t_mlp(timestep_embedding(t, 256))
-        ctx = (cam_tokens + self.cam_emb[None]).flatten(1, 2)
+        x = self.embed(torch.cat([z_t, z_prev], 1)).flatten(2).transpose(1, 2)
+        x = x + self.pos + self.chase_ray(chase_rays)
+        c = self.t_mlp(timestep_embedding(t, 256)) + self.tau_mlp(timestep_embedding(tau, 256))
         for blk in self.blocks:
             x = blk(x, c, ctx)
         s, g = self.final_ada(c)[:, None].chunk(2, -1)

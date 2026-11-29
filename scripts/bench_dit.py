@@ -1,7 +1,7 @@
 """Measure DiT training and inference speed on this GPU with random tensors.
 
 Assumes pre-computed SD-VAE latents (4x32x32 for 256x256 images) and DINOv2
-ViT-S/14 tokens (3 cams x 256 tokens x 384 dims), so the frozen encoders are
+ViT-S/14 tokens (3 cams x 330 tokens x 384 dims), so the frozen encoders are
 not part of the training step.
 
 Usage:
@@ -28,7 +28,10 @@ def bench(size: str, batch: int, steps: int = 30, warmup: int = 5) -> dict:
     opt = torch.optim.AdamW(model.parameters(), lr=1e-4)
     z = torch.randn(batch, 4, 32, 32, device=dev)
     zp = torch.randn_like(z)
-    tok = torch.randn(batch, 3, 256, 384, device=dev)
+    tok = torch.randn(batch, 3, 330, 384, device=dev)
+    rays = torch.randn(3, 330, 3, device=dev)
+    cr = torch.randn(batch, 256, 6, device=dev)
+    tau = torch.rand(batch, device=dev)
     try:
         for i in range(warmup + steps):
             if i == warmup:
@@ -38,7 +41,7 @@ def bench(size: str, batch: int, steps: int = 30, warmup: int = 5) -> dict:
             noise = torch.randn_like(z)
             zt = (1 - t[:, None, None, None]) * z + t[:, None, None, None] * noise  # rectified flow
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                pred = model(zt, t, tok, zp)
+                pred = model(zt, t, model.encode_context(tok, rays), cr, zp, tau)
                 loss = ((pred.float() - (noise - z)) ** 2).mean()
             opt.zero_grad(set_to_none=True)
             loss.backward()
@@ -53,11 +56,11 @@ def bench(size: str, batch: int, steps: int = 30, warmup: int = 5) -> dict:
     model.eval()
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
         for _ in range(5):
-            model(z[:1], t[:1], tok[:1], zp[:1])
+            model(z[:1], t[:1], model.encode_context(tok[:1], rays), cr[:1], zp[:1], tau[:1])
         torch.cuda.synchronize()
         t0 = time.time()
         for _ in range(50):
-            model(z[:1], t[:1], tok[:1], zp[:1])
+            model(z[:1], t[:1], model.encode_context(tok[:1], rays), cr[:1], zp[:1], tau[:1])
         torch.cuda.synchronize()
     ms = (time.time() - t0) / 50 * 1e3
     del model, opt
