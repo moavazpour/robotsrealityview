@@ -135,6 +135,10 @@ def main() -> None:
         t = time.time()
         run([py, "scripts/pack_inputs.py", "--dataset", str(ds)], env, log)
         qa["timing_s"]["pack_inputs"] = round(time.time() - t, 1)
+        # the packed array now holds the inputs: drop the per-frame JPEGs (move, not copy)
+        packed = np.load(ds / "features" / "inputs_u8.npy", mmap_mode="r")
+        if packed.shape[0] == qa["frames_with_all_cams"] and packed[-1].any():
+            shutil.rmtree(ds / "inputs", ignore_errors=True)
     except subprocess.CalledProcessError as ex:  # record and move on; see process.log
         qa["problems"].append(f"step failed: {' '.join(ex.cmd[1:3])} (see process.log)")
         qa["status"] = "FAIL"
