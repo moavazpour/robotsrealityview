@@ -55,8 +55,7 @@ class SplatRenderer:
         self.sh = torch.cat([f(g.sh_dc)[:, None], f(g.sh_rest)], 1)  # (N, 16, 3)
         self.device = device
 
-    def render(self, T_world_cam_cv: np.ndarray, K: np.ndarray, w: int, h: int,
-               bg=(0.0, 0.0, 0.0)) -> np.ndarray:
+    def render(self, T_world_cam_cv: np.ndarray, K: np.ndarray, w: int, h: int) -> np.ndarray:
         """RGB float image in [0,1] from an OpenCV-convention camera-to-world pose."""
         V = np.linalg.inv(T_world_cam_cv)  # world -> cam
         R_inv = self.T_ns_world[:3, :3].T
@@ -68,9 +67,9 @@ class SplatRenderer:
         img, _, _ = rasterization(
             self.means, self.quats, self.scales, self.opac, self.sh,
             viewmats=t(Vns), Ks=t(K), width=w, height=h, sh_degree=3,
-            near_plane=0.01, far_plane=1e3, backgrounds=t(bg),
+            near_plane=0.01, far_plane=1e3,
         )
-        return img[0].clamp(0, 1).cpu().numpy()
+        return img[0].clamp(0, 1).cpu().numpy()  # black background
 
 
 def look_at(eye: np.ndarray, target: np.ndarray, up: np.ndarray) -> np.ndarray:

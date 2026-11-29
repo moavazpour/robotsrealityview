@@ -54,18 +54,20 @@ def _tf_to_mat(tf: dict) -> np.ndarray:
     return T
 
 
-def static_tf(child: str) -> np.ndarray:
-    """4x4 transform T_base_child (child -> robot `base` frame), chaining via tf.yaml.
+def static_tf(child: str, root: str = "base") -> np.ndarray:
+    """4x4 transform T_root_child (maps child coords -> `root` coords), chaining via tf.yaml.
 
-    tf.yaml stores, for each child frame, its pose in `base_frame_id`
-    (either `base` or `box_base`), i.e. p_parent = T @ p_child.
+    IMPORTANT: verified against the splat camera poses (scripts/check_frames.py),
+    each tf.yaml entry (base_frame_id=P, child_frame_id=C) is T_C_P, i.e.
+    p_child = T @ p_parent -- the INVERSE of the usual ROS reading. With this,
+    hdr_front looks along base +x with image-down = base -z, as expected.
     """
     tfs = metadata("tf")
     T = np.eye(4)
     frame = child
-    while frame != "base":
+    while frame != root:
         entry = tfs[frame]
-        T = _tf_to_mat(entry) @ T
+        T = np.linalg.inv(_tf_to_mat(entry)) @ T
         frame = entry["base_frame_id"]
     return T
 
@@ -115,13 +117,24 @@ class Trajectory:
         return T
 
 
+# Body frame each odometry topic's pose refers to (verified by scripts/check_frames.py).
+POSE_BODY = {
+    "dlio_map_odometry": "hesai_lidar",
+    "cpt7_ie_tc_odometry": "box_base",
+    "anymal_state_odometry": "base",
+}
+
+# The splat world frame (splats/*/transforms.json) is the dlio_map frame rotated
+# 180 deg about x (z down). Exact for this mission, identical for all slices.
+T_SPLAT_DLIO = np.diag([1.0, -1.0, -1.0, 1.0])
+
+
 def trajectory(name: str = "dlio_map_odometry") -> Trajectory:
-    """Robot base pose over time.
+    """Pose over time of the body frame POSE_BODY[name], in the topic's world frame.
 
     Topics with `pose_pos`/`pose_orien`: dlio_map_odometry (10 Hz, LiDAR-inertial,
     frame dlio_map), anymal_state_odometry (20 Hz leg odometry, frame odom),
     cpt7_ie_tc_odometry (200 Hz GNSS/INS, frame enu_origin), zed2i_vio_map.
-    NOTE: check per topic which body frame the pose refers to (see docs).
     """
     g = topic(name)
     return Trajectory(

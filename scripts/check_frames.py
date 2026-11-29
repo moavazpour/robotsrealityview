@@ -1,11 +1,17 @@
-"""Figure out which world frame the splat `transforms.json` camera poses live in,
-and which body frame each odometry topic's pose refers to.
+"""Check camera sync and figure out which world frame the splat `transforms.json`
+camera poses live in, and which body frame each odometry topic's pose refers to.
 
-For each candidate trajectory topic and candidate body frame B, predicts the
-hdr_front camera pose at each splat training-frame timestamp as
-    T_world_cam = T_world_B(t) @ T_B_base @ T_base_cam @ OPENCV_TO_OPENGL
-and compares it to transform_matrix (after one best-fit rigid alignment per slice).
-A near-zero residual means the hypothesis is right.
+For each odometry topic and candidate body frame B, predicts the hdr_front
+camera pose at every splat training-frame timestamp as
+    T_world_cam = T_world_B(t) @ T_B_cam        (T_B_cam from tf.yaml)
+fits one rigid transform per slice (world offset), and reports the remaining
+position and rotation error. Small errors in BOTH mean the hypothesis is right.
+
+Result on 2024-11-04-10-57-34: dlio_map_odometry is the pose of `hesai_lidar`
+and reproduces the splat cameras EXACTLY (0.000 m / 0.00 deg) with
+T_splatworld_dliomap = diag(1, -1, -1) (180 deg about x, no translation).
+cpt7_ie_tc_odometry is the pose of `box_base` (~2.4 cm / 1.4 deg),
+anymal_state_odometry the pose of `base`. tf.yaml entries are T_child_parent.
 
 Usage:
     python scripts/check_frames.py
@@ -15,10 +21,10 @@ from __future__ import annotations
 
 import numpy as np
 
-from realityview.grandtour import static_tf, trajectory, timestamps
+from realityview.grandtour import static_tf, timestamps, trajectory
 from realityview.splats import frame_time, load_transforms, slice_dirs
 
-CV2GL = np.diag([1.0, -1.0, -1.0, 1.0])
+GL2CV = np.diag([1.0, -1.0, -1.0, 1.0])  # transforms.json is nerfstudio/OpenGL
 
 
 def umeyama_rigid(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -31,29 +37,35 @@ def umeyama_rigid(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray]
 
 
 def main() -> None:
-    T_base_cam = static_tf("hdr_front")
-    bodies = {"base": np.eye(4), "hesai_lidar": static_tf("hesai_lidar"), "cpt7_imu": static_tf("cpt7_imu")}
-
-    # sync check of the three HDR cameras
     tf, tl, tr = (timestamps(c) for c in ("hdr_front", "hdr_left", "hdr_right"))
     print(f"HDR sync: n={len(tf)},{len(tl)},{len(tr)}  max|front-left|={np.abs(tf - tl).max()*1e3:.2f} ms"
           f"  max|front-right|={np.abs(tf - tr).max()*1e3:.2f} ms")
 
-    for topic in ("dlio_map_odometry", "anymal_state_odometry", "cpt7_ie_tc_odometry"):
+    T_base_cam = static_tf("hdr_front")
+    print("hdr_front in base: forward(z) =", T_base_cam[:3, 2].round(3), " down(y) =", T_base_cam[:3, 1].round(3),
+          " pos =", T_base_cam[:3, 3].round(3))
+    for c in ("hdr_left", "hdr_right"):
+        print(f"{c} in base: forward(z) =", static_tf(c)[:3, 2].round(3))
+
+    data = []
+    for d in slice_dirs():
+        fr = [f for f in load_transforms(d)["frames"] if "hdr_front" in f["file_path"]]
+        data.append((np.array([frame_time(f) for f in fr]), np.array([f["transform_matrix"] for f in fr]) @ GL2CV))
+
+    bodies = ("base", "box_base", "hesai_lidar")
+    for topic in ("cpt7_ie_tc_odometry", "dlio_map_odometry", "anymal_state_odometry"):
         traj = trajectory(topic)
-        for bname, T_base_B in bodies.items():
-            T_B_base = np.linalg.inv(T_base_B)
-            res_abs, res_aligned = [], []
-            for d in slice_dirs():
-                fr = [f for f in load_transforms(d)["frames"] if "hdr_front" in f["file_path"]]
-                t = np.array([frame_time(f) for f in fr])
-                gt = np.array([f["transform_matrix"] for f in fr])[:, :3, 3]
-                pred = (traj.at(t) @ T_B_base @ T_base_cam @ CV2GL)[:, :3, 3]
-                res_abs.append(np.linalg.norm(pred - gt, axis=1).mean())
-                R, tt = umeyama_rigid(pred, gt)
-                res_aligned.append(np.linalg.norm(pred @ R.T + tt - gt, axis=1).mean())
-            print(f"{topic:24s} body={bname:12s} mean pos err: raw={np.mean(res_abs):8.3f} m"
-                  f"  after per-slice rigid align={np.mean(res_aligned):.3f} m")
+        for b in bodies:
+            T_b_cam = np.linalg.inv(static_tf(b)) @ T_base_cam
+            ep, er = [], []
+            for t, gt in data:
+                pred = traj.at(t) @ T_b_cam
+                R, tt = umeyama_rigid(pred[:, :3, 3], gt[:, :3, 3])
+                ep.append(np.linalg.norm(pred[:, :3, 3] @ R.T + tt - gt[:, :3, 3], axis=1).mean())
+                Rp = np.einsum("ij,njk->nik", R, pred[:, :3, :3])
+                cos = (np.einsum("nij,nij->n", Rp, gt[:, :3, :3]) - 1) / 2
+                er.append(np.degrees(np.arccos(np.clip(cos, -1, 1))).mean())
+            print(f"{topic:24s} body={b:12s} after per-slice rigid align: pos={np.mean(ep):.3f} m  rot={np.mean(er):6.2f} deg")
 
 
 if __name__ == "__main__":
