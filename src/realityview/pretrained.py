@@ -55,7 +55,22 @@ def vae_encode(vae, imgs: torch.Tensor) -> torch.Tensor:
     return vae.encode(imgs * 2 - 1).latent_dist.mean * VAE_SCALE
 
 
+TAESD_NAME = "madebyollin/taesd"   # tiny distilled decoder for the same SD latent space (~10 MB)
+
+
+def load_taesd(device="cuda"):
+    cache_env()
+    from diffusers import AutoencoderTiny
+
+    return AutoencoderTiny.from_pretrained(TAESD_NAME).eval().requires_grad_(False).to(device)
+
+
 @torch.no_grad()
 def vae_decode(vae, z: torch.Tensor) -> torch.Tensor:
-    """scaled latents -> images in [0, 1]."""
+    """scaled latents -> images in [0, 1]. Works with the SD VAE and with TAESD
+    (TAESD takes the scaled latents directly: its scaling_factor is 1)."""
+    from diffusers import AutoencoderTiny
+
+    if isinstance(vae, AutoencoderTiny):
+        return ((vae.decode(z).sample + 1) / 2).clamp(0, 1)
     return ((vae.decode(z / VAE_SCALE).sample + 1) / 2).clamp(0, 1)

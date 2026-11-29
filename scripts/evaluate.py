@@ -36,7 +36,7 @@ from train_multi import DS_ROOT, MultiData, tokens  # noqa: E402
 from realityview.model.diffusion import euler_sample, noisy  # noqa: E402
 from realityview.model.dit import ChaseDiT  # noqa: E402
 from realityview.paths import WORK_DIR  # noqa: E402
-from realityview.pretrained import load_dino, load_vae  # noqa: E402
+from realityview.pretrained import load_dino, load_taesd, load_vae  # noqa: E402
 from realityview.render import ROBOT_BOX, project_points  # noqa: E402
 
 
@@ -160,6 +160,7 @@ def main() -> None:
     ap.add_argument("--tau-prev", type=float, default=0.1)
     ap.add_argument("--max-frames", type=int, default=0, help="0 = whole mission")
     ap.add_argument("--tag", default="", help="output sub-folder, e.g. for parameter sweeps")
+    ap.add_argument("--decoder", choices=["vae", "taesd"], default="vae", help="latent -> image decoder")
     args = ap.parse_args()
 
     st = torch.load(args.ckpt, map_location="cuda")
@@ -167,7 +168,8 @@ def main() -> None:
     model = ChaseDiT(cfg.get("size", "S")).cuda().eval()
     model.load_state_dict(st["ema"])
     d = MultiData(args.val, st["lat_std"])
-    dino, vae, metrics = load_dino(), load_vae(), Metrics()
+    dino, metrics = load_dino(), Metrics()
+    vae = load_taesd() if args.decoder == "taesd" else load_vae()
     out_dir = WORK_DIR / "outputs" / "eval" / Path(args.ckpt).parents[1].name / args.tag
     out_dir.mkdir(parents=True, exist_ok=True)
     results = dict(ckpt=args.ckpt, step=st["step"], train_missions=cfg.get("train"), val_missions=args.val,
@@ -175,7 +177,7 @@ def main() -> None:
     for k in range(len(args.val)):
         r = run_mission(model, dino, vae, metrics, d, k, out_dir, args.video_seconds, args.warm_steps,
                         args.s_warm, args.tau_prev, args.max_frames)
-        r |= dict(s_warm=args.s_warm, warm_steps=args.warm_steps, tau_prev=args.tau_prev)
+        r |= dict(s_warm=args.s_warm, warm_steps=args.warm_steps, tau_prev=args.tau_prev, decoder=args.decoder)
         print(json.dumps({k_: round(v, 4) if isinstance(v, float) else v for k_, v in r.items()}), flush=True)
         results["per_mission"].append(r)
     w = np.array([r["n_frames"] for r in results["per_mission"]], float)

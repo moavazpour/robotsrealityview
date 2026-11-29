@@ -28,7 +28,7 @@ from realityview.model.diffusion import euler_sample, noisy
 from realityview.model.dit import ChaseDiT
 from realityview.model.rays import chase_plucker
 from realityview.paths import WORK_DIR
-from realityview.pretrained import DINO_INPUT_HW, dino_tokens, load_dino, load_vae, vae_decode
+from realityview.pretrained import DINO_INPUT_HW, dino_tokens, load_dino, load_taesd, load_vae, vae_decode
 
 
 def main() -> None:
@@ -36,13 +36,18 @@ def main() -> None:
     ap.add_argument("--ckpt")
     ap.add_argument("--size", default="S")
     ap.add_argument("--iters", type=int, default=200)
+    ap.add_argument("--decoder", choices=["vae", "taesd"], default="vae")
     args = ap.parse_args()
     torch.backends.cuda.matmul.allow_tf32 = True
 
-    dino, vae = load_dino(), load_vae()
+    dino = load_dino()
+    vae = load_taesd() if args.decoder == "taesd" else load_vae()
+    lat_std = 0.7089
     model = ChaseDiT(args.size).cuda().eval()
     if args.ckpt:
-        model.load_state_dict(torch.load(args.ckpt, map_location="cuda")["ema"])
+        st = torch.load(args.ckpt, map_location="cuda")
+        model.load_state_dict(st["ema"])
+        lat_std = st["lat_std"]
     cam_rays = torch.randn(3, 330, 3, device="cuda")
     K = np.array([[128.0, 0, 128], [0, 128.0, 128], [0, 0, 1]])
     T = np.eye(4)
@@ -60,8 +65,10 @@ def main() -> None:
         x = x.permute(0, 3, 1, 2).float().div(255)
         x = F.interpolate(x, size=DINO_INPUT_HW, mode="bilinear", antialias=True, align_corners=False)
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
-            tok = dino_tokens(dino, x)  # normalization inside
-            ctx = model.encode_context(tok.view(1, 3, 330, 384), cam_rays)
+            tok = dino_tokens(dino, x).float()  # normalization inside
+            rgb = F.pixel_unshuffle(F.avg_pool2d(x, 7), 2).flatten(2).transpose(1, 2) * 2 - 1  # colour path
+            tok = torch.cat([tok, rgb], -1)
+            ctx = model.encode_context(tok.view(1, 3, 330, -1), cam_rays)
         ev[2].record()
         cr = torch.from_numpy(chase_plucker(K, T, 256, 16)).cuda()[None]
         ev[3].record()
@@ -74,7 +81,7 @@ def main() -> None:
             z = euler_sample(model, ctx, cr, torch.zeros_like(eps), torch.ones(1, device="cuda"), steps, eps, 1.0)
         ev[4].record()
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            img = vae_decode(vae, z / 1.0)
+            img = vae_decode(vae, z * lat_std)
         ev[5].record()
         img.cpu()
         ev[6].record()
@@ -94,7 +101,7 @@ def main() -> None:
         print(f"{label:8s} total median {tot['median_ms']:6.1f} ms  p95 {tot['p95_ms']:6.1f} ms  "
               f"(~{1000 / tot['median_ms']:.0f} fps)  | " +
               "  ".join(f"{k} {v['median_ms']:.1f}" for k, v in res[label].items() if k != "total"))
-    out = WORK_DIR / "outputs" / "latency.json"
+    out = WORK_DIR / "outputs" / f"latency_{args.decoder}.json"
     json.dump(dict(gpu=torch.cuda.get_device_name(), iters=args.iters, results=res), open(out, "w"), indent=1)
     print("wrote", out)
 
