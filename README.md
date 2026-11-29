@@ -96,7 +96,7 @@ The mission's `data/*.tar` (zarr topics) must be extracted once into
 
 ```bash
 python scripts/inventory_data.py --md outputs/data_inventory.md  # every zarr topic: fields, rates
-python scripts/check_frames.py                 # camera sync + which world frame the splats use
+python scripts/check_frames.py                 # camera sync + pose sources vs. splat world frame
 python scripts/extract_images.py               # sample frames from the HDR tars (asks first)
 python scripts/contact_sheet.py                # left|front|right grid at several timestamps
 python scripts/preview_video.py --seconds 30   # side-by-side MP4 of the three HDR cameras
