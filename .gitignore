@@ -27,7 +27,7 @@ outputs/
 raw/
 checkpoints/
 wandb/
-runs/
+/runs/
 *.tar
 *.zarr
 *.ply
