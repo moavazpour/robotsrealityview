@@ -4,9 +4,11 @@ A live, stable **third-person view** of a legged robot and its surroundings, ren
 virtual camera above and behind the robot and generated **only from the robot's own on-board
 cameras**. It is a personal take on the "Reality View" idea from Tesla FSD, applied to a quadruped.
 
-> **Status: Phase 1 – training dataset built (`chase_v0`, one mission).**
+> **Status: Phase 2 – single-mission sanity training done; downloading all missions.**
 > See [docs/00-data-exploration.md](docs/00-data-exploration.md) and
-> [docs/01-chase-dataset-and-model.md](docs/01-chase-dataset-and-model.md).
+> [docs/01-chase-dataset-and-model.md](docs/01-chase-dataset-and-model.md),
+> [docs/02-training-setup.md](docs/02-training-setup.md),
+> [docs/03-sanity-run-results.md](docs/03-sanity-run-results.md).
 
 ## Why
 
