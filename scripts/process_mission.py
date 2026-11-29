@@ -6,6 +6,7 @@ Steps:
   3. check images: per camera #JPEGs == #timestamps; the 3 HDR cameras share timestamps
   4. build_chase_dataset.py   (fits splat<-DLIO per mission; renders targets)
   5. precompute_features.py --skip-dino   (VAE latents, loss mask, rays)
+     pack_inputs.py                         (inputs at DINOv2 resolution for online DINOv2)
   6. QA: pose-fit residual, splat coverage, render alpha, VAE ceiling, sizes, timings
      -> datasets/chase_v0/<mission>/qa.json (+ status PASS / WARN / FAIL with reasons)
      -> features/valid.npy: frames usable for training (inside splat coverage, rendered)
@@ -126,6 +127,9 @@ def main() -> None:
         t = time.time()
         run([py, "scripts/precompute_features.py", "--dataset", str(ds), "--skip-dino"], env, log)
         qa["timing_s"]["features"] = round(time.time() - t, 1)
+        t = time.time()
+        run([py, "scripts/pack_inputs.py", "--dataset", str(ds)], env, log)
+        qa["timing_s"]["pack_inputs"] = round(time.time() - t, 1)
     except subprocess.CalledProcessError as ex:  # record and move on; see process.log
         qa["problems"].append(f"step failed: {' '.join(ex.cmd[1:3])} (see process.log)")
         qa["status"] = "FAIL"

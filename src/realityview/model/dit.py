@@ -100,8 +100,12 @@ class ChaseDiT(nn.Module):
         nn.init.zeros_(self.out.bias)
 
     def encode_context(self, cam_tokens, cam_rays):
-        """(B, 3, T, C) tokens + (3, T, 3) rays -> (B, 3*T, C). Reusable across denoising steps."""
-        ctx = cam_tokens.float() + self.cam_ray(cam_rays)[None] + self.cam_id[None]
+        """(B, 3, T, C) tokens + rays (3, T, 3) shared or (B, 3, T, 3) per sample (e.g. per mission)
+        -> (B, 3*T, C). Reusable across denoising steps."""
+        r = self.cam_ray(cam_rays)
+        if r.dim() == 3:
+            r = r[None]
+        ctx = cam_tokens.float() + r + self.cam_id[None]
         return self.ctx_norm(ctx.flatten(1, 2))
 
     def forward(self, z_t, t, ctx, chase_rays, z_prev, tau):
