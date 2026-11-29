@@ -202,7 +202,7 @@ def gen_cold(model, d, g, tok, steps=20, seed=0):
         with torch.autocast("cuda", dtype=torch.bfloat16):
             ctx = model.encode_context(tok[s:s + 32], d.rays[d.mis[q]])
         z = torch.randn((len(q), 4, 32, 32), generator=gen, device="cuda")
-        zs.append(euler_sample(model, ctx, d.chase[q], torch.zeros_like(z), torch.ones(len(q), device="cuda"),
+        zs.append(euler_sample(model, ctx, d.chase[q], torch.randn_like(z), torch.ones(len(q), device="cuda"),
                                steps, z, 1.0, z_warp=d.zw(q)))
     return torch.cat(zs)
 
@@ -217,7 +217,7 @@ def rollout(model, d, g, tok, s_warm=0.5, warm_steps=3, cold_steps=20, tau_prev=
             ctx = model.encode_context(tok[k:k + 1], d.rays[d.mis[q]])
         eps = torch.randn((1, 4, 32, 32), generator=gen, device="cuda")
         if prev is None:
-            z = euler_sample(model, ctx, d.chase[q], torch.zeros_like(eps), torch.ones(1, device="cuda"),
+            z = euler_sample(model, ctx, d.chase[q], torch.randn_like(eps), torch.ones(1, device="cuda"),
                              cold_steps, eps, 1.0, z_warp=d.zw(q))
         else:
             tau = torch.full((1,), tau_prev, device="cuda")

@@ -101,7 +101,7 @@ def main() -> None:
             z = euler_sample(model, ctx, cr, noisy(prev, eps, tau), tau, steps,
                              noisy(prev, eps, torch.tensor([0.5], device="cuda")), 0.5, z_warp=zw)
         else:
-            z = euler_sample(model, ctx, cr, torch.zeros_like(eps), torch.ones(1, device="cuda"), steps, eps, 1.0,
+            z = euler_sample(model, ctx, cr, torch.randn_like(eps), torch.ones(1, device="cuda"), steps, eps, 1.0,
                              z_warp=zw)
         ev[5].record()
         with torch.autocast("cuda", dtype=torch.bfloat16):

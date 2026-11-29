@@ -147,7 +147,7 @@ def generate_cold(model, d, p, steps=20, seed=0):
             ctx = model.encode_context(d.tok[q], d.cam_rays)
         z = torch.randn((len(q), 4, 32, 32), generator=g, device="cuda")
         ones = torch.ones(len(q), device="cuda")
-        zs.append(euler_sample(model, ctx, d.chase[q], torch.zeros_like(z), ones, steps, z, 1.0))
+        zs.append(euler_sample(model, ctx, d.chase[q], torch.randn_like(z), ones, steps, z, 1.0))
     return torch.cat(zs)
 
 
@@ -162,7 +162,7 @@ def rollout_warm(model, d, clip, s_warm=0.5, warm_steps=3, cold_steps=20, tau_pr
             ctx = model.encode_context(d.tok[q], d.cam_rays)
         eps = torch.randn((1, 4, 32, 32), generator=g, device="cuda")
         if prev is None:
-            z = euler_sample(model, ctx, d.chase[q], torch.zeros_like(eps), torch.ones(1, device="cuda"),
+            z = euler_sample(model, ctx, d.chase[q], torch.randn_like(eps), torch.ones(1, device="cuda"),
                              cold_steps, eps, 1.0)
         else:
             tau = torch.full((1,), tau_prev, device="cuda")

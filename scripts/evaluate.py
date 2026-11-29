@@ -85,7 +85,7 @@ def run_mission(model, dino, vae, metrics, d: MultiData, k: int, out_dir: Path, 
             eps = torch.randn((1, 4, 32, 32), generator=gen, device="cuda")
             restart = prev_z is None or t_all[s + j] - prev_t > 0.3
             if restart:
-                z = euler_sample(model, ctx[j:j + 1], d.chase[q], torch.zeros_like(eps),
+                z = euler_sample(model, ctx[j:j + 1], d.chase[q], torch.randn_like(eps),
                                  torch.ones(1, device="cuda"), 20, eps, 1.0, z_warp=d.zw(q))
                 n_cold += 1
             else:
@@ -150,7 +150,7 @@ def run_mission(model, dino, vae, metrics, d: MultiData, k: int, out_dir: Path, 
         with torch.autocast("cuda", dtype=torch.bfloat16):
             ctx = model.encode_context(tokc[i:i + 32], d.rays[d.mis[q]])
         z = torch.randn((len(q), 4, 32, 32), generator=gen, device="cuda")
-        zs.append(euler_sample(model, ctx, d.chase[q], torch.zeros_like(z), torch.ones(len(q), device="cuda"),
+        zs.append(euler_sample(model, ctx, d.chase[q], torch.randn_like(z), torch.ones(len(q), device="cuda"),
                                20, z, 1.0, z_warp=d.zw(q)))
     rc = metrics(decode(vae, torch.cat(zs), d.lat_std), d.target_imgs(gc), d.w[gct])
     res |= {f"cold_{k_}": v for k_, v in rc.items()}
