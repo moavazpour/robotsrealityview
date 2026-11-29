@@ -26,6 +26,7 @@ extracted/
 outputs/
 raw/
 checkpoints/
+runs/
 wandb/
 runs/
 *.tar
