@@ -10,7 +10,9 @@ Inputs per sample
   tau          (B,)             noise level of z_prev (1 = no information / first frame)
 
 Conditioning paths
-  - camera tokens + linear(ray dir) + camera-id embedding  -> keys/values of cross-attention
+  - camera tokens + linear(patch colours) + linear(ray dir) + camera-id embedding
+                                                           -> keys/values of cross-attention
+    (patch colours: DINOv2 is trained to be colour-invariant, so exact colours enter separately)
   - DiT tokens   = patchify(concat(z_t, z_prev)) + learned pos + linear(chase Plücker ray)
   - t and tau    -> sinusoidal embeddings -> MLP -> adaLN-Zero modulation of every block
 """
@@ -22,6 +24,8 @@ import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+RGB_DIM = 12  # per camera token: mean colour of the 2x2 sub-cells of its 14x14 patch
 
 
 def timestep_embedding(t: torch.Tensor, dim: int) -> torch.Tensor:
@@ -89,6 +93,8 @@ class ChaseDiT(nn.Module):
         self.chase_ray = nn.Linear(6, dim)          # virtual camera pose + intrinsics
         self.cam_ray = nn.Linear(3, ctx_dim)        # input camera calibration
         self.cam_id = nn.Parameter(torch.zeros(n_cams, 1, ctx_dim))
+        self.ctx_dim = ctx_dim
+        self.cam_rgb = nn.Linear(RGB_DIM, ctx_dim)  # raw patch colours (DINOv2 is colour-invariant)
         self.ctx_norm = nn.LayerNorm(ctx_dim)
         self.t_mlp = nn.Sequential(nn.Linear(256, dim), nn.SiLU(), nn.Linear(dim, dim))
         self.tau_mlp = nn.Sequential(nn.Linear(256, dim), nn.SiLU(), nn.Linear(dim, dim))
@@ -105,7 +111,10 @@ class ChaseDiT(nn.Module):
         r = self.cam_ray(cam_rays)
         if r.dim() == 3:
             r = r[None]
-        ctx = cam_tokens.float() + r + self.cam_id[None]
+        tok = cam_tokens.float()
+        if tok.shape[-1] == self.ctx_dim + RGB_DIM:  # DINOv2 tokens with patch colours appended
+            tok = tok[..., :self.ctx_dim] + self.cam_rgb(tok[..., self.ctx_dim:])
+        ctx = tok + r + self.cam_id[None]
         return self.ctx_norm(ctx.flatten(1, 2))
 
     def forward(self, z_t, t, ctx, chase_rays, z_prev, tau):

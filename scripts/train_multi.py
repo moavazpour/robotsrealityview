@@ -4,9 +4,10 @@ Per mission (from process_mission.py): features/{latents,loss_weight,chase_rays,
 inputs_u8}.npy + index.json, target/rgb/*.png. Latents, masks and rays of all missions live on the GPU;
 input images (uint8, 308x210, 3 cameras) are read from memory-mapped arrays by background CPU threads.
 
-Each step: sample 64 valid train frames -> photometric augmentation per camera image (brightness,
-contrast, saturation; inputs only) -> DINOv2 ViT-S/14 (frozen, bf16) -> ChaseDiT, same objective,
-previous-frame conditioning and masked loss as train_dit.py / docs/02-training-setup.md.
+Each step: sample 64 valid train frames -> DINOv2 ViT-S/14 (frozen, bf16) + per-patch colours
+(DINOv2 is colour-invariant) -> ChaseDiT, same objective, previous-frame conditioning and masked
+loss as train_dit.py / docs/02-training-setup.md. Optional --augment (photometric jitter on the
+inputs only) is off by default: it taught the model to ignore input colours (grey outputs).
 
 Evaluation (EMA, every --eval-every): eval loss on fixed train/val frames, cold generation on 48 val
 frames, warm-start rollout on an 8 s contiguous clip of the first val mission; PSNR/SSIM/LPIPS with the
@@ -33,6 +34,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import torch
+import torch.nn.functional as F
 from torch.utils.tensorboard import SummaryWriter
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -136,12 +138,20 @@ def photometric(x: torch.Tensor) -> torch.Tensor:
 
 
 @torch.no_grad()
-def tokens(dino, im_u8: torch.Tensor, augment: bool) -> torch.Tensor:
+def tokens(dino, im_u8: torch.Tensor, augment: bool = False) -> torch.Tensor:
+    """(B, 3cams, H, W, 3) uint8 -> (B, 3, 330, 384 + 12): DINOv2 tokens with the patch colours
+    appended (mean RGB of the 2x2 sub-cells of each 14x14 patch). DINOv2 is trained to ignore
+    colour, so exact colours reach the model through this second path.
+    augment: photometric jitter on the inputs only. OFF by default: with an unchanged target it
+    teaches the model to distrust input colours (observed: grey outputs on new missions)."""
     x = to_float(im_u8)
     if augment:
         x = photometric(x)
     with torch.autocast("cuda", dtype=torch.bfloat16):
-        t = dino_tokens(dino, x)
+        t = dino_tokens(dino, x).float()
+    rgb = F.pixel_unshuffle(F.avg_pool2d(x, 7), 2)            # (B*3, 12, 15, 22)
+    rgb = rgb.flatten(2).transpose(1, 2) * 2 - 1              # (B*3, 330, 12), row-major like ViT tokens
+    t = torch.cat([t, rgb], -1)
     return t.view(im_u8.shape[0], 3, -1, t.shape[-1])
 
 
@@ -248,6 +258,7 @@ def main() -> None:
     ap.add_argument("--eval-every", type=int, default=1000)
     ap.add_argument("--ckpt-every", type=int, default=5000)
     ap.add_argument("--threads", type=int, default=6)
+    ap.add_argument("--augment", action="store_true", help="photometric jitter on inputs (off: hurts colours)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--resume", action="store_true")
     args = ap.parse_args()
@@ -340,7 +351,7 @@ def main() -> None:
         g_np, im = pf.next()
         t_data += time.time() - td
         b = torch.from_numpy(g_np).cuda()
-        tok = tokens(dino, im, augment=True)
+        tok = tokens(dino, im, augment=args.augment)
         z0 = tr.lat[b]
         eps = torch.randn_like(z0)
         t = sample_t(len(b), "cuda")

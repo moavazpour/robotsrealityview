@@ -54,12 +54,15 @@ def robot_outline(img: np.ndarray, T_base, T_chase, K) -> np.ndarray:
 
 @torch.no_grad()
 def run_mission(model, dino, vae, metrics, d: MultiData, k: int, out_dir: Path, video_s: float,
-                warm_steps=3, s_warm=0.5, tau_prev=0.1):
+                warm_steps=3, s_warm=0.5, tau_prev=0.1, max_frames=0):
     m = d.missions[k]
     meta = {r["idx"]: r for r in map(json.loads, open(DS_ROOT / m / "meta.jsonl"))}
     K = np.array(json.load(open(DS_ROOT / m / "info.json"))["target"]["K"])
     g_all = np.where(d.mis_np == k)[0]
     g_all = g_all[np.argsort(d.idx[g_all])]
+    if max_frames:  # quick sweeps: a contiguous stretch from the middle of the mission
+        mid = len(g_all) // 2
+        g_all = g_all[max(0, mid - max_frames // 2):mid + max_frames // 2]
     t_all = np.array([meta[int(d.idx[p])]["t_rel"] for p in g_all])
     gen = torch.Generator(device="cuda").manual_seed(0)
     acc = dict(psnr=[], ssim=[], lpips=[])
@@ -152,6 +155,11 @@ def main() -> None:
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--val", nargs="+", required=True)
     ap.add_argument("--video-seconds", type=float, default=120.0)
+    ap.add_argument("--s-warm", type=float, default=0.5, help="noise level the warm start begins at")
+    ap.add_argument("--warm-steps", type=int, default=3)
+    ap.add_argument("--tau-prev", type=float, default=0.1)
+    ap.add_argument("--max-frames", type=int, default=0, help="0 = whole mission")
+    ap.add_argument("--tag", default="", help="output sub-folder, e.g. for parameter sweeps")
     args = ap.parse_args()
 
     st = torch.load(args.ckpt, map_location="cuda")
@@ -160,12 +168,14 @@ def main() -> None:
     model.load_state_dict(st["ema"])
     d = MultiData(args.val, st["lat_std"])
     dino, vae, metrics = load_dino(), load_vae(), Metrics()
-    out_dir = WORK_DIR / "outputs" / "eval" / Path(args.ckpt).parents[1].name
+    out_dir = WORK_DIR / "outputs" / "eval" / Path(args.ckpt).parents[1].name / args.tag
     out_dir.mkdir(parents=True, exist_ok=True)
     results = dict(ckpt=args.ckpt, step=st["step"], train_missions=cfg.get("train"), val_missions=args.val,
                    per_mission=[])
     for k in range(len(args.val)):
-        r = run_mission(model, dino, vae, metrics, d, k, out_dir, args.video_seconds)
+        r = run_mission(model, dino, vae, metrics, d, k, out_dir, args.video_seconds, args.warm_steps,
+                        args.s_warm, args.tau_prev, args.max_frames)
+        r |= dict(s_warm=args.s_warm, warm_steps=args.warm_steps, tau_prev=args.tau_prev)
         print(json.dumps({k_: round(v, 4) if isinstance(v, float) else v for k_, v in r.items()}), flush=True)
         results["per_mission"].append(r)
     w = np.array([r["n_frames"] for r in results["per_mission"]], float)
