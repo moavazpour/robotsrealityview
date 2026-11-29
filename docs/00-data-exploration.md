@@ -328,7 +328,8 @@ All in `~/RobotsRealityView/outputs/` on `192.168.100.2`:
 | objective | v-prediction or rectified flow, masked loss (validity mask), CFG dropout of the camera tokens |
 | inference | warm start from the previous output + partial noise, 2–4 denoising steps |
 
-**Is the GPU enough?** Yes, for this size. With pre-computed latents and tokens, DiT-S/2 on
-32×32 latents at batch 64 in bf16 needs well under 8 GB, and the laptop 3080 (90 W) should do
-roughly 5–10 training steps/s. 100 k steps is then about 3–6 h. DiT-B/2 (~130 M) also fits for
-later. The bottleneck is **data**, not compute: add missions before scaling up the model.
+**Is the GPU enough?** Yes, for this size. Measured later with `scripts/bench_dit.py`
+(see [01-chase-dataset-and-model.md](01-chase-dataset-and-model.md)): DiT-S/2 (40 M) at batch 64
+in bf16 needs 6.9 GB and runs **3.1 steps/s (~200 images/s)**, so 100 k steps take ~9 h.
+DiT-B/2 (151 M) fits at batch 64 (14.5 GB) at ~83 images/s. The bottleneck is **data**, not
+compute: add missions before scaling up the model.

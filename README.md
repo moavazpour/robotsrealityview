@@ -4,7 +4,9 @@ A live, stable **third-person view** of a legged robot and its surroundings, ren
 virtual camera above and behind the robot and generated **only from the robot's own on-board
 cameras**. It is a personal take on the "Reality View" idea from Tesla FSD, applied to a quadruped.
 
-> **Status: Phase 0 – data exploration.** See [docs/00-data-exploration.md](docs/00-data-exploration.md).
+> **Status: Phase 1 – training dataset built (`chase_v0`, one mission).**
+> See [docs/00-data-exploration.md](docs/00-data-exploration.md) and
+> [docs/01-chase-dataset-and-model.md](docs/01-chase-dataset-and-model.md).
 
 ## Why
 
@@ -77,11 +79,11 @@ extracted/         extracted data samples (git-ignored)
 Python ≥ 3.10. Using [uv](https://github.com/astral-sh/uv):
 
 ```bash
-uv venv -p 3.11 .venv
-uv pip install -e .
-# optional, for rendering splat targets (CUDA 12.x):
+uv venv -p 3.10 .venv          # 3.10: prebuilt gsplat wheels are cp310 only
+uv pip install -e . setuptools
+# for rendering splat targets and training (CUDA 12.x, no CUDA toolkit needed):
 uv pip install torch==2.4.1 --index-url https://download.pytorch.org/whl/cu124
-uv pip install gsplat --index-url https://docs.gsplat.studio/whl/pt24cu124 --extra-index-url https://pypi.org/simple
+uv pip install "gsplat==1.5.3+pt24cu124" --extra-index-url https://docs.gsplat.studio/whl/pt24cu124
 ```
 
 Paths are set by environment variables (defaults in brackets):
@@ -103,7 +105,11 @@ python scripts/preview_video.py --seconds 30   # side-by-side MP4 of the three H
 python scripts/plot_trajectory.py              # top-down trajectory + splat coverage
 python scripts/splat_stats.py                  # Gaussian count, bbox, coverage per splat slice
 python scripts/render_splat_chase.py --slice 895d56fe --video   # validate splat + chase-cam render
+python scripts/build_chase_dataset.py          # training dataset: 3 HDR inputs + chase target per frame
+python scripts/bench_dit.py                    # DiT training/inference speed on this GPU
 ```
+
+Dataset format and model plan: [docs/01-chase-dataset-and-model.md](docs/01-chase-dataset-and-model.md).
 
 ## Licence
 
