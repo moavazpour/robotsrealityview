@@ -536,11 +536,10 @@ class Episode:
                 app.update()
             skels = [x for x in Usd.PrimRange(prim) if x.IsA(UsdSkel.Skeleton)]
             if skels:
-                anim = self.stage.DefinePrim(f"/World/_rv_anim{k}", "SkelAnimation")
-                anim.GetReferences().AddReference(ROOT + MOTION_DIR + rng.choice(PEOPLE_MOTIONS),
-                                                  Sdf.Path("/Worker/Animation"), Sdf.LayerOffset(-rng.uniform(0, 200)))
-                self.prims.append(f"/World/_rv_anim{k}")
-                UsdSkel.BindingAPI.Apply(skels[0]).CreateAnimationSourceRel().SetTargets([anim.GetPath()])
+                apath = f"/World/_rv_anim{k}"
+                make_motion(self.stage, skels[0], rng.choice(PEOPLE_MOTIONS), apath, rng.uniform(0, 1))
+                self.prims.append(apath)
+                UsdSkel.BindingAPI.Apply(skels[0]).CreateAnimationSourceRel().SetTargets([Sdf.Path(apath)])
             label(prim, "person")
             # face the robot's path (people look at passing robots) +- noise
             to_path = near - s0
@@ -570,24 +569,9 @@ class Episode:
         for c, a in enumerate((0.0, math.pi / 2, math.pi, -math.pi / 2)):   # front, left, back, right
             off = np.array([math.cos(a), math.sin(a), 0.0]) * (float(ext[c]) + 0.04)   # just outside the body
             mounts.append((off + np.array([0, 0, cam_h - z_off]), a))   # base frame: base is z_off above floor
-        ego_cams, K_ego = [], None
-        for c in range(4):
-            prim, K_ego = make_camera(stage, f"/World/_rv_ego{c}", EGO_HFOV, EGO_RES, mpu, near=0.03)
-            self.prims.append(f"/World/_rv_ego{c}")
-            ego_cams.append(prim)
-        chase_prim, K_chase = make_camera(stage, "/World/_rv_chase", CHASE_HFOV, CHASE_RES, mpu, near=0.05)
-        self.prims.append("/World/_rv_chase")
-        rps = [rep.create.render_product(str(p.GetPath()), (EGO_RES, EGO_RES)) for p in ego_cams]
-        rp_chase = rep.create.render_product(str(chase_prim.GetPath()), (CHASE_RES, CHASE_RES))
-        ann = []
-        for rp in rps:
-            a1 = rep.AnnotatorRegistry.get_annotator("rgb"); a1.attach(rp)
-            a2 = rep.AnnotatorRegistry.get_annotator("distance_to_image_plane"); a2.attach(rp)
-            ann.append((a1, a2))
-        c_rgb = rep.AnnotatorRegistry.get_annotator("rgb"); c_rgb.attach(rp_chase)
-        c_dep = rep.AnnotatorRegistry.get_annotator("distance_to_image_plane"); c_dep.attach(rp_chase)
-        c_sem = rep.AnnotatorRegistry.get_annotator("semantic_segmentation", init_params={"colorize": False})
-        c_sem.attach(rp_chase)
+        # cameras / render products are created once per loaded environment and reused (re-creating
+        # render products between episodes crashed the renderer)
+        ego_cams, chase_prim, ann, c_rgb, c_dep, c_sem, K_ego, K_chase = get_rig(stage, mpu)
         # chase rig (smoothed, gravity aligned), scaled with robot size
         # chase distance scales with the robot so it fills a similar part of the view (Tesla-like framing)
         back = float(np.clip(3.6 * height, 1.6, 3.6)) * ep["chase_back"]
@@ -658,8 +642,6 @@ class Episode:
             conventions="metres; world z up; T_world_* camera poses in OpenCV axes (x right, y down, z forward); "
                         "depth = distance to image plane; chase_aux robot_mask = ego robot pixels",
         ), open(out_dir / "info.json", "w"), indent=1)
-        for rp in rps + [rp_chase]:
-            rp.destroy()
         return f"ok {n / dt:.2f} fps"
 
     def cleanup(self):
@@ -669,6 +651,66 @@ class Episode:
                 self.stage.RemovePrim(p)
         for _ in range(3):
             app.update()
+
+
+RIG = {}
+MOTION_CACHE = {}
+
+
+def make_motion(stage, skel_prim, motion, path, phase):
+    """Re-target a Reallusion motion onto one character: joint ROTATIONS from the motion (same 101-joint
+    skeleton), joint TRANSLATIONS from the character's own rest pose (the motion files are authored in
+    other units, copying their translations stretches the mesh). Constant pose if the motion is static."""
+    if motion not in MOTION_CACHE:
+        ms = Usd.Stage.Open(ROOT + MOTION_DIR + motion)
+        a = UsdSkel.Animation(ms.GetPrimAtPath("/Worker/Animation"))
+        ra = a.GetRotationsAttr()
+        times = ra.GetTimeSamples() or [Usd.TimeCode.Default()]
+        rots = [ra.Get(t) for t in times[:: max(1, len(times) // 300)]]
+        MOTION_CACHE[motion] = (list(a.GetJointsAttr().Get()), rots, ms.GetTimeCodesPerSecond())
+    joints, rots, tps = MOTION_CACHE[motion]
+    sk = UsdSkel.Skeleton(skel_prim)
+    rest = sk.GetRestTransformsAttr().Get()
+    anim = UsdSkel.Animation.Define(stage, path)
+    anim.CreateJointsAttr().Set(joints)
+    trans = [Gf.Vec3f(m.ExtractTranslation()) for m in rest] if rest else [Gf.Vec3f(0, 0, 0)] * len(joints)
+    anim.CreateTranslationsAttr().Set(trans[:len(joints)])
+    anim.CreateScalesAttr().Set([Gf.Vec3h(1, 1, 1)] * len(joints))
+    ra = anim.CreateRotationsAttr()
+    stage_tps = stage.GetTimeCodesPerSecond()
+    n = len(rots)
+    if n == 1:
+        ra.Set(rots[0])
+        return
+    # loop the motion over the whole episode: one key per generator frame
+    off = int(phase * n)
+    for i in range(args.ep_frames):
+        r = rots[(off + i) % n]
+        ra.Set(r, Usd.TimeCode(i / FPS * stage_tps))
+
+
+def get_rig(stage, mpu):
+    """4 ego cameras + chase camera with their render products / annotators, once per stage."""
+    key = id(stage)
+    if RIG.get("key") != key:
+        RIG.clear()
+        ego_cams, ann = [], []
+        for c in range(4):
+            prim, K_ego = make_camera(stage, f"/World/_rv_rig/ego{c}", EGO_HFOV, EGO_RES, mpu, near=0.03)
+            ego_cams.append(prim)
+        chase_prim, K_chase = make_camera(stage, "/World/_rv_rig/chase", CHASE_HFOV, CHASE_RES, mpu, near=0.05)
+        for p in ego_cams:
+            rp = rep.create.render_product(str(p.GetPath()), (EGO_RES, EGO_RES))
+            a1 = rep.AnnotatorRegistry.get_annotator("rgb"); a1.attach(rp)
+            a2 = rep.AnnotatorRegistry.get_annotator("distance_to_image_plane"); a2.attach(rp)
+            ann.append((a1, a2))
+        rp_c = rep.create.render_product(str(chase_prim.GetPath()), (CHASE_RES, CHASE_RES))
+        c_rgb = rep.AnnotatorRegistry.get_annotator("rgb"); c_rgb.attach(rp_c)
+        c_dep = rep.AnnotatorRegistry.get_annotator("distance_to_image_plane"); c_dep.attach(rp_c)
+        c_sem = rep.AnnotatorRegistry.get_annotator("semantic_segmentation", init_params={"colorize": False})
+        c_sem.attach(rp_c)
+        RIG.update(key=key, val=(ego_cams, chase_prim, ann, c_rgb, c_dep, c_sem, K_ego, K_chase))
+    return RIG["val"]
 
 
 def save_frame(out_dir, i, ego, crgb, cdep, rmask):
