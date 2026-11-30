@@ -19,7 +19,7 @@ until [ -f $SRC/ALL_DONE ]; do
   sleep 600
 done
 $PY scripts/isaac_prep.py --src $SRC 2>&1 | grep -E "episodes|Error|Traceback"
-docker stop rrv_isaacgen >/dev/null 2>&1
+docker stop rrv_isaacgen rrv_isaacgen1 >/dev/null 2>&1
 log "data ready: $(ls -d datasets/isaac_v1/*/features/DONE | wc -l) episodes; $(df -h / | tail -1 | awk '{print $4}') free"
 if ! grep -q "^done:" logs/train_isaac_c5.log 2>/dev/null; then
   R=""; [ -f runs/isaac_c5/checkpoints/last.pt ] && R="--resume"

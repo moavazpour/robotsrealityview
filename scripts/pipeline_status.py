@@ -66,12 +66,13 @@ try:
         dt = gen_hist[-1][0] - gen_hist[0][0]
         fps = (gen_hist[-1][1] - gen_hist[0][1]) / dt if dt > 30 else 0
         gen_done = (src / "ALL_DONE").exists()
-        gen_on = bool(subprocess.run(["docker", "ps", "-q", "-f", "name=rrv_isaacgen"],
-                                     capture_output=True, text=True).stdout.strip())
+        n_gen = len(subprocess.run(["docker", "ps", "-q", "-f", "name=rrv_isaacgen"],
+                                   capture_output=True, text=True).stdout.split())
+        gen_on = n_gen > 0
         by = {}
         for e in done_eps:
             by[e["env"]] = by.get(e["env"], 0) + 1
-        L += [f"{B}1. dataset generation{X}  [{state(gen_done, gen_on)}]",
+        L += [f"{B}1. dataset generation{X}  [{state(gen_done, gen_on)}]   generators running: {n_gen}",
               f"   {bar(frames / total)} {frames / total:6.1%}",
               f"   episodes {len(done_eps)}/{n_ep - skipped}  (skipped {skipped})   frames {frames}/{total}",
               f"   speed {fps:4.2f} frames/s   ETA {hms((total - frames) / fps) if fps else '--'}",

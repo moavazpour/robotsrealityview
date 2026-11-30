@@ -37,6 +37,8 @@ ap.add_argument("--seed", type=int, default=2026)
 ap.add_argument("--episodes", type=int, default=340)
 ap.add_argument("--ep-frames", type=int, default=300)
 ap.add_argument("--only", default="", help="debug: run only this episode id")
+ap.add_argument("--shard", default="0/1", help="i/n: make only plan episodes with index %% n == i "
+                "(several generators in parallel, each in its own container)")
 ap.add_argument("--max-episodes", type=int, default=0, help="debug: stop after N episodes")
 args = ap.parse_args()
 
@@ -748,9 +750,12 @@ def main():
     if not plan_p.exists():
         json.dump(make_plan(), open(plan_p, "w"), indent=1)
     plan = json.load(open(plan_p))
-    for p in OUT.glob("*/*.partial"):
-        shutil.rmtree(p, ignore_errors=True)
-    todo = [e for e in plan["episodes"] if not (OUT / e["split"] / e["id"]).exists()]
+    si, sn = map(int, args.shard.split("/"))
+    mine = [e for k, e in enumerate(plan["episodes"]) if k % sn == si]
+    for e in mine:  # only this shard's unfinished episodes; other shards may be writing theirs right now
+        shutil.rmtree(OUT / e["split"] / (e["id"] + ".partial"), ignore_errors=True)
+    todo = [e for e in mine if not (OUT / e["split"] / e["id"]).exists()
+            and not (OUT / e["split"] / (e["id"] + ".skipped")).exists()]
     if args.only:
         todo = [e for e in plan["episodes"] if e["id"] == args.only]
     by_env = {}
@@ -791,7 +796,10 @@ def main():
             done += 1
             if args.max_episodes and done >= args.max_episodes:
                 app.close(); return
-    (OUT / "ALL_DONE").write_text(time.strftime("%F %T"))
+    (OUT / f"SHARD_{si}of{sn}_DONE").write_text(time.strftime("%F %T"))
+    if all((OUT / e["split"] / e["id"]).exists() or (OUT / e["split"] / (e["id"] + ".skipped")).exists()
+           for e in plan["episodes"]):
+        (OUT / "ALL_DONE").write_text(time.strftime("%F %T"))
     app.close()
 
 
