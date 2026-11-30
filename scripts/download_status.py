@@ -7,6 +7,7 @@ the local disk (finished files + *.part files). Ctrl+C to quit.
 Usage (on the server):
     python scripts/download_status.py            # first 12 missions, refresh every 2 s
     python scripts/download_status.py --max 12 --interval 5
+    python scripts/download_status.py --missions-file logs/download_batch2.txt   # explicit list
 From Windows:
     ssh -t mo_avazpour@192.168.100.2 "~/RobotsRealityView/.venv/bin/python ~/RobotsRealityView/scripts/download_status.py"
 """
@@ -16,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -24,6 +26,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from realityview.paths import DATASET_ROOT, WORK_DIR  # noqa: E402
 
 MANIFEST = WORK_DIR / "logs" / "download_manifest.json"
+
+
+def manifest_for(missions: list[str]) -> dict[str, list[tuple[str, int]]]:
+    """File lists for an explicit mission list (cached per mission in the same manifest file)."""
+    man = json.load(open(MANIFEST)) if MANIFEST.exists() else {}
+    missing = [m for m in missions if m not in man]
+    if missing:
+        print(f"fetching file lists of {len(missing)} missions from Hugging Face ...", flush=True)
+        from huggingface_hub import HfApi
+
+        from download_missions import mission_files
+
+        api = HfApi()
+        for m in missing:
+            man[m] = mission_files(api, m)
+        MANIFEST.parent.mkdir(parents=True, exist_ok=True)
+        json.dump(man, open(MANIFEST, "w"))
+    return {m: man[m] for m in missions}
 
 
 def manifest(n: int) -> dict[str, list[tuple[str, int]]]:
@@ -68,8 +88,12 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--max", type=int, default=12)
     ap.add_argument("--interval", type=float, default=2.0)
+    ap.add_argument("--missions-file", help="text file with one mission per line (overrides --max)")
     args = ap.parse_args()
-    man = manifest(args.max)
+    if args.missions_file:
+        man = manifest_for([l.strip() for l in open(args.missions_file) if l.strip()])
+    else:
+        man = manifest(args.max)
     total = sum(s for files in man.values() for _, s in files)
     hist: list[tuple[float, int]] = []
     try:
@@ -87,6 +111,7 @@ def main() -> None:
                 f"  {bar(done / total)}  {done / total:6.1%}",
                 f"  {done / 1e9:7.2f} / {total / 1e9:.2f} GB    speed {speed / 1e6:5.2f} MB/s"
                 f"    ETA {fmt_t(eta)}",
+                f"  disk free {shutil.disk_usage(DATASET_ROOT).free / 1e9:.0f} GB",
                 "",
             ]
             for m, (d, t) in per.items():
