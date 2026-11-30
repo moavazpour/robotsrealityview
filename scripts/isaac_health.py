@@ -62,10 +62,13 @@ for k, e in enumerate(done):
         continue
     n_frames += F
     n_valid += sum(m["valid"] for m in meta)
+    fv = ds / e["id"] / "features" / "valid.npy"
+    fvalid = np.load(fv) if fv.exists() else np.ones(F, bool)
     for i in rng.sample(range(F), a.sample):
         try:
             im = cv2.imread(str(d / "chase" / f"{i:06d}.png"))
-            assert im is not None and im.shape[:2] == (256, 256) and im.std() > 1, "chase image blank/broken"
+            assert im is not None and im.shape[:2] == (256, 256), "chase image broken"
+            assert im.std() > 1 or not fvalid[i], "chase image blank but used for training"
             for c in range(4):
                 ego = cv2.imread(str(d / "ego" / f"cam{c}" / f"{i:06d}.jpg"))
                 assert ego is not None and ego.shape[:2] == (320, 320), f"ego cam{c} broken"

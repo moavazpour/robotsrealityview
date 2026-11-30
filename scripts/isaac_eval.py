@@ -108,10 +108,12 @@ def main() -> None:
             pred = decode(dec, torch.cat(zs), d.lat_std)
             prior = decode(dec, d.zw(gt), d.lat_std)
             tgt = d.target_imgs(g)
-            for name, x in (("model", pred), ("prior", prior)):
-                r = metrics(x, tgt, d.w[gt])
-                for key in r:
-                    acc[name][key].append(r[key] * len(g))
+            vm = torch.from_numpy(d.valid[g]).cuda()   # score only valid frames (all are generated)
+            if vm.any():
+                for name, x in (("model", pred), ("prior", prior)):
+                    r = metrics(x[vm], tgt[vm], d.w[gt][vm])
+                    for key in r:
+                        acc[name][key].append(r[key] * int(vm.sum()))
             seq = pred if last is None else torch.cat([last, pred])
             flick.append(float((seq[1:] - seq[:-1]).abs().mean((1, 2, 3)).sum()))
             last = pred[-1:]
@@ -132,10 +134,12 @@ def main() -> None:
                 writer.append_data(frame)
         writer.close()
         n = len(g_all)
+        nv = max(int(d.valid[g_all].sum()), 1)
         res = dict(episode=ep, env=info["env"], robot=info["robot"], robot_class=info["robot_class"],
-                   split=info["split"], n_frames=n, seconds=round(time.time() - t0, 1), flicker=sum(flick) / (n - 1))
+                   split=info["split"], n_frames=n, n_valid=nv, seconds=round(time.time() - t0, 1),
+                   flicker=sum(flick) / (n - 1))
         for name in acc:
-            res |= {f"{name}_{key}": sum(v) / n for key, v in acc[name].items()}
+            res |= {f"{name}_{key}": sum(v) / nv for key, v in acc[name].items()}
         print(json.dumps(res), flush=True)
         results.append(res)
     summ = {}

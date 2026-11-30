@@ -107,6 +107,16 @@ def warp_prior(rgb, depth, T_wc, K_ego, T_wchase, K_chase, i, res_out=256):
     return (img * valid)[0], valid[0, 0]
 
 
+def frame_valid(ep_dir: Path, meta: list[dict]) -> np.ndarray:
+    """Generator validity AND a non-blank chase image (dark unlit corners of some scenes render pure black:
+    camera images and target both black, nothing to learn from)."""
+    ok = np.array([m["valid"] for m in meta])
+    for i in np.where(ok)[0]:
+        im = cv2.imread(str(ep_dir / f"chase/{i:06d}.png"), cv2.IMREAD_REDUCED_GRAYSCALE_4)
+        ok[i] = im.std() > 1
+    return ok
+
+
 @torch.no_grad()
 def prep(ep_dir: Path, out: Path, vae, taesd):
     info = json.load(open(ep_dir / "info.json"))
@@ -119,7 +129,8 @@ def prep(ep_dir: Path, out: Path, vae, taesd):
     if not (out / "target" / "rgb").exists():
         os.symlink(ep_dir / "chase", out / "target" / "rgb")
     json.dump(dict(idx=list(range(N))), open(f / "index.json", "w"))
-    np.save(f / "valid.npy", np.array([m["valid"] for m in meta]))
+    valid = frame_valid(ep_dir, meta)
+    np.save(f / "valid.npy", valid)
     T_wb = np.array([m["T_world_base"] for m in meta])
     T_wc = np.array([m["T_world_ego"] for m in meta])            # (N,4,4,4)
     T_wch = np.array([m["T_world_chase"] for m in meta])
@@ -169,7 +180,7 @@ def prep(ep_dir: Path, out: Path, vae, taesd):
     np.save(f / "warp_latents.npy", wlat)
     cv2.imwrite(str(out / "previews" / "warp_samples.jpg"), cv2.cvtColor(np.concatenate(prev_rows, 0), cv2.COLOR_RGB2BGR),
                 [cv2.IMWRITE_JPEG_QUALITY, 85])
-    json.dump(dict(episode=info["episode"], n=N, valid=int(sum(m["valid"] for m in meta)),
+    json.dump(dict(episode=info["episode"], n=N, valid=int(valid.sum()),
                    robot=info["episode"]["robot"], robot_class=info["robot_class"], env=info["episode"]["env"],
                    split=info["episode"]["split"]), open(out / "info.json", "w"), indent=1)
     (f / "DONE").touch()
@@ -180,10 +191,29 @@ def main() -> None:
     ap.add_argument("--src", default=os.path.expanduser("~/dataset/isaac_rv_v1"))
     ap.add_argument("--dst", default=str(WORK_DIR / "datasets" / "isaac_v1"))
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--revalidate", action="store_true",
+                    help="only recompute features/valid.npy (+ info.json count) of prepared episodes, then exit")
     args = ap.parse_args()
     src, dst = Path(args.src), Path(args.dst)
     eps = sorted(p for p in src.glob("*/ep*") if p.is_dir() and not p.name.endswith(".partial")
                  and (p / "info.json").exists())
+    if args.revalidate:
+        changed = 0
+        for p in eps:
+            f = dst / p.name / "features"
+            if not (f / "DONE").exists():
+                continue
+            old = np.load(f / "valid.npy")
+            new = frame_valid(p, [json.loads(l) for l in open(p / "meta.jsonl")])
+            if (old != new).any():
+                np.save(f / "valid.npy", new)
+                inf = json.load(open(dst / p.name / "info.json"))
+                inf["valid"] = int(new.sum())
+                json.dump(inf, open(dst / p.name / "info.json", "w"), indent=1)
+                changed += int((old != new).sum())
+                print(f"{p.name}: {int((old != new).sum())} blank frames now invalid", flush=True)
+        print(f"revalidated {len(eps)} episodes, {changed} frames changed")
+        return
     todo = [p for p in eps if not (dst / p.name / "features" / "DONE").exists()]
     if args.limit:
         todo = todo[: args.limit]
