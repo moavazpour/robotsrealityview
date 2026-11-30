@@ -4,11 +4,14 @@ A live, stable **third-person view** of a legged robot and its surroundings, ren
 virtual camera above and behind the robot and generated **only from the robot's own on-board
 cameras**. It is a personal take on the "Reality View" idea from Tesla FSD, applied to a quadruped.
 
-> **Status: Phase 2 – single-mission sanity training done; downloading all missions.**
-> See [docs/00-data-exploration.md](docs/00-data-exploration.md) and
-> [docs/01-chase-dataset-and-model.md](docs/01-chase-dataset-and-model.md),
-> [docs/02-training-setup.md](docs/02-training-setup.md),
-> [docs/03-sanity-run-results.md](docs/03-sanity-run-results.md).
+> **Status: Phase 3 done – model C2 trained on 10 GrandTour missions, evaluated on 2 held-out
+> missions; real-time with TAESD (≈23 fps at 3 steps on an RTX 3080 Laptop).**
+> Results and an honest assessment: [docs/05-results.md](docs/05-results.md).
+> Earlier notes: [00](docs/00-data-exploration.md), [01](docs/01-chase-dataset-and-model.md),
+> [02](docs/02-training-setup.md), [03](docs/03-sanity-run-results.md),
+> [04](docs/04-multi-mission-data.md).
+
+![demo frames](docs/assets/final_c2_demo_frames.jpg)
 
 ## Why
 
@@ -21,7 +24,7 @@ When teleoperating a quadruped today, the operator:
 A virtual **chase camera** solves all three: one stable view that shows the robot in its
 environment, like a third-person video game camera.
 
-## Approach (planned)
+## Approach
 
 A generative transformer model:
 
