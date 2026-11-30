@@ -45,7 +45,7 @@ from realityview.model.dit import ChaseDiT  # noqa: E402
 from realityview.paths import WORK_DIR  # noqa: E402
 from realityview.pretrained import dino_tokens, load_dino, load_vae  # noqa: E402
 
-DS_ROOT = WORK_DIR / "datasets" / "chase_v0"
+DS_ROOT = WORK_DIR / "datasets" / "chase_v0"   # --ds-root (e.g. datasets/isaac_v1 for the Isaac Sim data)
 EVAL_TS = (0.1, 0.3, 0.5, 0.7, 0.9)
 
 
@@ -67,6 +67,8 @@ class MultiData:
             if (f / "warp_latents.npy").exists():
                 warp.append(np.load(f / "warp_latents.npy"))
             self.inputs.append(np.load(f / "inputs_u8.npy", mmap_mode="r"))
+        self.in_shape = self.inputs[0].shape[1:]          # (cams, H, W, 3): 3x210x308 GrandTour, 4x224x224 Isaac
+        self.front = 1 if self.in_shape[0] == 3 else 0    # index of the front camera
         lat = np.concatenate(lat)
         self.lat_std = float(lat.std()) if lat_std is None else lat_std
         self.lat = torch.from_numpy(lat / self.lat_std).to(device)
@@ -93,7 +95,7 @@ class MultiData:
 
     def images(self, g: np.ndarray) -> np.ndarray:
         """uint8 (B, 3, 210, 308, 3) for global positions g (any order)."""
-        out = np.empty((len(g), 3, 210, 308, 3), np.uint8)
+        out = np.empty((len(g),) + tuple(self.in_shape), np.uint8)
         for m in np.unique(self.mis_np[g]):
             sel = np.where(self.mis_np[g] == m)[0]
             rows = self.local[g[sel]]
@@ -161,7 +163,7 @@ def tokens(dino, im_u8: torch.Tensor, augment: bool = False) -> torch.Tensor:
     rgb = F.pixel_unshuffle(F.avg_pool2d(x, 7), 2)            # (B*3, 12, 15, 22)
     rgb = rgb.flatten(2).transpose(1, 2) * 2 - 1              # (B*3, 330, 12), row-major like ViT tokens
     t = torch.cat([t, rgb], -1)
-    return t.view(im_u8.shape[0], 3, -1, t.shape[-1])
+    return t.view(im_u8.shape[0], im_u8.shape[1], -1, t.shape[-1])
 
 
 # ------------------------------------------------------------------ flow source
@@ -254,7 +256,7 @@ def rollout(model, d, g, tok, s_warm=0.5, warm_steps=3, cold_steps=20, tau_prev=
 def grid(path, d: MultiData, g, *cols):
     rows = []
     for k, p in enumerate(g):
-        front = cv2.resize(d.inputs[d.mis_np[p]][d.local[p], 1], (384, 256))
+        front = cv2.resize(d.inputs[d.mis_np[p]][d.local[p], d.front], (384, 256))
         cs = [cv2.cvtColor(front, cv2.COLOR_RGB2BGR)] + [
             cv2.cvtColor((c[k].permute(1, 2, 0).cpu().numpy() * 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
             for c in cols]
@@ -277,8 +279,12 @@ def contiguous_clip(d: MultiData, mission_k: int, length: int) -> np.ndarray:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--name", required=True)
-    ap.add_argument("--train", nargs="+", required=True)
-    ap.add_argument("--val", nargs="+", required=True)
+    ap.add_argument("--train", nargs="+", default=[])
+    ap.add_argument("--val", nargs="+", default=[])
+    ap.add_argument("--ds-root", default=None, help="dataset root (default datasets/chase_v0)")
+    ap.add_argument("--split-from-info", action="store_true",
+                    help="Isaac data: train = episodes with split 'train', val = up to --n-val 'val_*' episodes")
+    ap.add_argument("--n-val", type=int, default=8)
     ap.add_argument("--size", default="S")
     ap.add_argument("--steps", type=int, default=30000)
     ap.add_argument("--batch", type=int, default=64)
@@ -298,6 +304,18 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--resume", action="store_true")
     args = ap.parse_args()
+    global DS_ROOT
+    if args.ds_root:
+        DS_ROOT = Path(args.ds_root)
+    if args.split_from_info:
+        infos = {p.parent.name: json.load(open(p)) for p in sorted(DS_ROOT.glob("*/info.json"))
+                 if (p.parent / "features" / "DONE").exists()}
+        args.train = [k for k, v in infos.items() if v["split"] == "train"]
+        vals = [k for k, v in infos.items() if v["split"].startswith("val")]
+        unseen = [k for k in vals if infos[k]["split"] == "val_unseen"]
+        seen = [k for k in vals if infos[k]["split"] == "val_seen"]
+        args.val = (unseen[: (args.n_val + 1) // 2] + seen)[: args.n_val]
+    assert args.train and args.val, "no train / val episodes"
     assert not set(args.train) & set(args.val), "train and val missions overlap"
 
     torch.manual_seed(args.seed)
@@ -327,7 +345,7 @@ def main() -> None:
     assert not args.bridge or args.warp, "--bridge needs --warp"
     if args.warp:
         assert tr.warp is not None and va.warp is not None, "warp_latents.npy missing (precompute_warp.py)"
-    model = ChaseDiT(args.size, warp=args.warp).cuda()
+    model = ChaseDiT(args.size, warp=args.warp, n_cams=int(tr.in_shape[0])).cuda()
     ema = copy.deepcopy(model).eval().requires_grad_(False)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01, betas=(0.9, 0.99))
     sched = torch.optim.lr_scheduler.LambdaLR(
