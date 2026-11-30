@@ -44,13 +44,16 @@ PATTERNS = [
 ]
 
 
-def mission_files(api: HfApi, m: str) -> list[tuple[str, int]]:
+ALPHASENSE = ["images/alphasense_*.tar", "data/alphasense_*.tar"]   # 5 extra colour cameras
+
+
+def mission_files(api: HfApi, m: str, patterns: list[str] | None = None) -> list[tuple[str, int]]:
     out = []
     for e in api.list_repo_tree(REPO, m, repo_type="dataset", recursive=True):
         if not hasattr(e, "size"):
             continue  # directory
         rel = e.path[len(m) + 1:]
-        if any(fnmatch.fnmatch(rel, p) for p in PATTERNS):
+        if any(fnmatch.fnmatch(rel, p) for p in (patterns or PATTERNS)):
             out.append((e.path, e.size))
     return out
 
@@ -111,7 +114,11 @@ def main() -> None:
     ap.add_argument("--max", type=int, default=0, help="at most N missions (0 = all)")
     ap.add_argument("--workers", type=int, default=6, help="parallel curl downloads")
     ap.add_argument("--missions", nargs="*", help="explicit mission list")
+    ap.add_argument("--alphasense-only", action="store_true",
+                    help="only the 5 Alphasense cameras (for missions downloaded before they were added)")
     args = ap.parse_args()
+    pats = ALPHASENSE if args.alphasense_only else PATTERNS + ALPHASENSE
+    marker = ".rrv_alphasense_done" if args.alphasense_only else ".rrv_download_done"
 
     api = HfApi()
     if args.missions:
@@ -129,7 +136,7 @@ def main() -> None:
 
     for k, m in enumerate(order):
         t0 = time.time()
-        files = mission_files(api, m)
+        files = mission_files(api, m, pats)
         total = sum(s for _, s in files)
         print(f"[{k + 1}/{len(order)}] {m}: {len(files)} files, {total / 1e9:.2f} GB", flush=True)
         # big files first so parallel streams stay busy
@@ -141,7 +148,7 @@ def main() -> None:
         print(f"  done in {dt / 60:.1f} min ({total / max(dt, 1) / 1e6:.1f} MB/s incl. skipped), "
               f"failed: {len(failed)}", flush=True)
         if not failed:
-            (Path(DATASET_ROOT) / m / ".rrv_download_done").touch()
+            (Path(DATASET_ROOT) / m / marker).touch()
 
 
 if __name__ == "__main__":

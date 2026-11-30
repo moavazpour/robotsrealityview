@@ -41,17 +41,30 @@ class GroundWarp:
         d = pix @ torch.linalg.inv(f(K_chase)).T
         self.d_cam = d / d.norm(dim=1, keepdim=True)  # (P, 3) chase-camera rays
 
-    def __call__(self, imgs: torch.Tensor, T_base_chase: torch.Tensor, up_base: torch.Tensor):
-        """imgs (B, 3cams, 3, H, W) in [0,1]; T_base_chase (B,4,4); up_base (B,3) unit gravity-up in base.
-        Returns warp (B, 3, res, res) in [0,1] and valid (B, 1, res, res)."""
-        B = imgs.shape[0]
+    def ground_points(self, T_base_chase: torch.Tensor, up_base: torch.Tensor) -> torch.Tensor:
+        """3D point (base frame) for every chase pixel under the flat-ground / far-sphere model -> (B, P, 3)."""
         R, o = T_base_chase[:, :3, :3], T_base_chase[:, :3, 3]
         d = torch.einsum("bij,pj->bpi", R, self.d_cam)                     # (B, P, 3)
         ud = (d * up_base[:, None]).sum(-1)
         uo = (o * up_base).sum(-1, keepdim=True)
         s = (-GROUND_H - uo) / ud.clamp(max=-1e-4)
         s = torch.where((ud < -1e-3) & (s > 0) & (s < MAX_GROUND_M), s, torch.full_like(s, FAR_M))
-        p = o[:, None] + s[..., None] * d                                   # (B, P, 3) base frame
+        return o[:, None] + s[..., None] * d
+
+    def depth_points(self, T_base_chase: torch.Tensor, depth: torch.Tensor, fallback: torch.Tensor) -> torch.Tensor:
+        """3D points (base frame) from a chase-camera z-depth map (B, res, res) [m]; pixels with depth 0
+        take `fallback` (B, P, 3)."""
+        R, o = T_base_chase[:, :3, :3], T_base_chase[:, :3, 3]
+        z = depth.reshape(depth.shape[0], -1)
+        pc = self.d_cam[None] / self.d_cam[None, :, 2:3] * z[..., None]   # camera frame
+        p = torch.einsum("bij,bpj->bpi", R, pc) + o[:, None]
+        return torch.where((z > 0)[..., None], p, fallback)
+
+    def sample(self, imgs: torch.Tensor, p: torch.Tensor):
+        """Colour of base-frame points p (B, P, 3) from the 3 fisheye images (B, 3cams, 3, H, W);
+        per point the camera seeing it closest to its optical axis. Returns colour (B, 3, P) and that
+        angle (B, P) (1e9 where no camera sees the point)."""
+        B = imgs.shape[0]
         best_theta = torch.full(p.shape[:2], 1e9, device=p.device)
         out = torch.zeros(B, 3, p.shape[1], device=p.device)
         for c in range(3):
@@ -70,6 +83,13 @@ class GroundWarp:
             take = ok & (th < best_theta)
             out = torch.where(take[:, None], col, out)
             best_theta = torch.where(take, th, best_theta)
+        return out, best_theta
+
+    def __call__(self, imgs: torch.Tensor, T_base_chase: torch.Tensor, up_base: torch.Tensor):
+        """imgs (B, 3cams, 3, H, W) in [0,1]; T_base_chase (B,4,4); up_base (B,3) unit gravity-up in base.
+        Returns warp (B, 3, res, res) in [0,1] and valid (B, 1, res, res)."""
+        B = imgs.shape[0]
+        out, best_theta = self.sample(imgs, self.ground_points(T_base_chase, up_base))
         valid = (best_theta < 1e8).float()
         return out.view(B, 3, self.res, self.res), valid.view(B, 1, self.res, self.res)
 
