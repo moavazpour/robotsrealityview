@@ -13,6 +13,7 @@ ap.add_argument("--src", default=os.path.expanduser("~/dataset/isaac_rv_v1"))
 ap.add_argument("--repo", default=os.path.expanduser("~/RobotsRealityView"))
 ap.add_argument("--run", default="isaac_c5")
 ap.add_argument("--interval", type=float, default=5)
+ap.add_argument("--steps", type=int, default=50000)
 a = ap.parse_args()
 src, repo = Path(a.src), Path(a.repo)
 run = repo / "runs" / a.run
@@ -107,11 +108,11 @@ try:
         evals = [r for r in recs if "warm_lpips" in r]
         step = steps[-1]["step"] if steps else 0
         L.append(f"{B}3. training {a.run}{X}  [{state(tr_done, tr_on)}]")
-        L.append(f"   {bar(step / 60000)} step {step} / 60000")
+        L.append(f"   {bar(step / a.steps)} step {step} / {a.steps}")
         if steps:
             sps = steps[-1].get("steps_per_s", 0)
             train_hist = [h for h in train_hist if now - h[0] < 900] + [(now, step)]
-            L.append(f"   loss {steps[-1]['train_loss']:.4f}   {sps:.2f} it/s   ETA {hms((60000 - step) / sps) if sps else '--'}"
+            L.append(f"   loss {steps[-1]['train_loss']:.4f}   {sps:.2f} it/s   ETA {hms((a.steps - step) / sps) if sps else '--'}"
                      f"   GPU mem {steps[-1].get('gpu_mem_gb', 0):.1f} GB")
         if evals:
             best = min(evals, key=lambda r: r["warm_lpips"])
