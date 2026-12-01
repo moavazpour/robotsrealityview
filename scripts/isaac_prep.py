@@ -57,15 +57,17 @@ def loss_weight(robot_mask: torch.Tensor) -> torch.Tensor:
 
 
 @torch.no_grad()
-def warp_prior(rgb, depth, T_wc, K_ego, T_wchase, K_chase, i, res_out=256):
-    """rgb (N,4,h,w,3) u8 GPU, depth (N,4,h,w) f32 GPU, T_wc (N,4,4,4), T_wchase (N,4,4) -> (3,256,256) + valid."""
+def warp_prior(rgb, depth, T_wc, K_ego, T_wchase, K_chase, i, res_out=256, past=PAST, ret_depth=False):
+    """rgb (N,4,h,w,3) u8 GPU, depth (N,4,h,w) f32 GPU, T_wc (N,4,4,4), T_wchase (N,4,4) -> (3,256,256) + valid
+    (+ chase-camera z-depth of the visible points, 0 where empty, if ret_depth). past: frame offsets used
+    ((0,) = current frame only, no spatial memory)."""
     N, C, h, w, _ = rgb.shape
     dev = rgb.device
     Kin = torch.as_tensor(K_ego, dtype=torch.float32, device=dev)
     v, u = torch.meshgrid(torch.arange(h, device=dev) + 0.5, torch.arange(w, device=dev) + 0.5, indexing="ij")
     ray = torch.stack([(u - Kin[0, 2]) / Kin[0, 0], (v - Kin[1, 2]) / Kin[1, 1], torch.ones_like(u)], -1)  # (h,w,3)
     pts, cols, age = [], [], []
-    for k in PAST:
+    for k in past:
         s = i - k
         if s < 0:
             continue
@@ -95,6 +97,8 @@ def warp_prior(rgb, depth, T_wc, K_ego, T_wchase, K_chase, i, res_out=256):
     img = torch.zeros(SPLAT_RES * SPLAT_RES, 3, device=dev)
     img[lin[win]] = col[win]
     valid = (zbuf < 1e8).float()
+    dep = torch.zeros(SPLAT_RES * SPLAT_RES, device=dev)
+    dep[lin[win]] = zc[win]
     img = img.view(SPLAT_RES, SPLAT_RES, 3).permute(2, 0, 1)[None]
     valid = valid.view(1, 1, SPLAT_RES, SPLAT_RES)
     # fill 1-px holes: average of valid neighbours
@@ -104,6 +108,9 @@ def warp_prior(rgb, depth, T_wc, K_ego, T_wchase, K_chase, i, res_out=256):
     valid = torch.maximum(valid, (den > 0).float())
     img = F.interpolate(img, size=(res_out, res_out), mode="bilinear", align_corners=False)
     valid = F.interpolate(valid, size=(res_out, res_out), mode="nearest")
+    if ret_depth:
+        dep = F.interpolate(dep.view(1, 1, SPLAT_RES, SPLAT_RES), size=(res_out, res_out), mode="nearest")[0, 0]
+        return (img * valid)[0], valid[0, 0], dep
     return (img * valid)[0], valid[0, 0]
 
 
