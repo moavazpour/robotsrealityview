@@ -17,7 +17,7 @@ $PY scripts/deep_eval_report.py --dir $OUT > /dev/null 2>> $LOG
 log "main evaluation done; latency once the GPU is idle"
 while pgrep -f "[i]saac_eval.py" > /dev/null; do sleep 30; done
 mkdir -p ${OUT}_latency && cp $OUT/sweep.json ${OUT}_latency/
-$PY scripts/isaac_deep_eval.py --run isaac_c5 --tag isaac_c5_latency --n-seen 1 --n-unseen 0 --frames 90 --videos 0 \
+$PY scripts/isaac_deep_eval.py --run isaac_c5 --tag isaac_c5_latency --n-seen 1 --n-unseen 1 --frames 90 --videos 0 \
   --latency >> $LOG 2>&1 && cp ${OUT}_latency/latency.json $OUT/
 $PY scripts/deep_eval_report.py --dir $OUT > /dev/null 2>> $LOG
 log "DEEP EVAL DONE"
