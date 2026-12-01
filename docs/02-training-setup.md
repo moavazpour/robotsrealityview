@@ -114,10 +114,10 @@ errors don't accumulate frame by frame.
 | VAE reconstruction of the target (ceiling for any latent model) | 25.8 dB | 0.701 | 0.080 |
 | mean training image (floor) | 15.7 dB | 0.449 | 0.783 |
 
-## 7. Measured speed (RTX 3080 Laptop, 16 GB, 90 W)
+## 7. Measured speed (RTX 3080, 16 GB)
 
 Training (`train_dit.py`): **2.74 steps/s** at batch 64 (175 images/s), 11.6 GB GPU memory incl.
-all data, GPU at 100 % utilisation and its 90 W power cap. Evaluation pass: ~28 s.
+all data, GPU at 100 % utilisation. Evaluation pass: ~28 s.
 
 End-to-end inference, batch 1, from 3 raw 1920×1280 frames to a 256×256 image
 (`scripts/bench_latency.py`, median of 200, measured):
@@ -130,7 +130,7 @@ End-to-end inference, batch 1, from 3 raw 1920×1280 frames to a 256×256 image
 | warm, 4 steps | 80.9 ms (12 fps) | 3.1 | 6.9 | 31.9 | 38.8 |
 | cold, 20 steps | 207.4 ms (5 fps) | 3.1 | 6.9 | 158.9 | 38.4 |
 
-- The cameras run at 10 Hz (100 ms), so warm start with ≤ 4 steps is real-time on this laptop GPU.
+- The cameras run at 10 Hz (100 ms), so warm start with ≤ 4 steps is real-time on this GPU.
 - The **SD-VAE decoder is the bottleneck** (~39 ms). A tiny distilled decoder (e.g. TAESD) is the
   obvious next optimisation (estimate: a few ms).
 - Not yet tried: CUDA graphs / `torch.compile`, which would cut the per-step overhead of the DiT.

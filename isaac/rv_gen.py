@@ -78,7 +78,7 @@ ENVS = {  # name: (asset, split)   office is held out entirely (unseen environme
     "hospital": ("/Isaac/Environments/Hospital/hospital.usd", "train"),
     "office": ("/Isaac/Environments/Office/office.usd", "val_unseen"),
 }
-ROBOTS = {  # name: (asset, class)   (all checked to load, see isaac/probe_assets.py)
+ROBOTS = {  # name: (asset, class)  
     "nova_carter": ("/Isaac/Robots/NVIDIA/NovaCarter/nova_carter.usd", "wheeled"),
     "jackal": ("/Isaac/Robots/Clearpath/Jackal/jackal.usd", "wheeled"),
     "dingo": ("/Isaac/Robots/Clearpath/Dingo/dingo.usd", "wheeled"),

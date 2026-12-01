@@ -1,6 +1,6 @@
 # 06 – Isaac Sim results (run isaac_c5)
 
-All numbers are **measured** on held-out test episodes. Hardware: one RTX 3080 Laptop (16 GB).
+All numbers are **measured** on held-out test episodes. Hardware: one RTX 3080 (16 GB).
 Full tables: `outputs/deep_eval/isaac_c5/summary.md` (made by `scripts/isaac_deep_eval.py` and
 `scripts/deep_eval_report.py`).
 
@@ -76,7 +76,7 @@ the geometry. A restart every 3 s gives a small gain on seen scenes (0.158 → 0
 
 ![drift](assets/isaac_drift.png)
 
-## Latency (RTX 3080 Laptop, batch 1, median of 60 frames)
+## Latency (RTX 3080, batch 1, median of 60 frames)
 
 | stage | ms |
 |---|---|
@@ -94,7 +94,7 @@ the geometry. A restart every 3 s gives a small gain on seen scenes (0.158 → 0
 | cold 20 steps + SD-VAE decoder | 220.6 | 4.5 |
 | geometry only | 3.9 | 257 |
 
-The warm mode with the fast TAESD decoder runs in real time (20 fps) on a laptop GPU.
+The warm mode with the fast TAESD decoder runs in real time (20 fps) on a single RTX 3080.
 
 ## Inference-only fix: hybrid warm start (no new training)
 

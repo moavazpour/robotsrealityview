@@ -58,3 +58,7 @@ wandb/
 .DS_Store
 Thumbs.db
 .claude/settings.local.json
+
+# --- Local only ---
+claude-code-prompt-reality-view.md
+isaac_test/

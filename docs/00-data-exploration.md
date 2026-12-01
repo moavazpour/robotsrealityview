@@ -22,7 +22,7 @@ _Images in `docs/assets/` are derived from the GrandTour dataset (ETH Zurich, CC
 - **4,596 (input, target) pairs per mission** (every 10 Hz frame has a slice within 1.5 m), more
   with viewpoint augmentation. That's too few for a generative model from a single mission, so
   add more missions.
-- The RTX 3080 Laptop (16 GB) is enough for a first DiT-S run on 256×256 with pre-computed
+- The RTX 3080 (16 GB) is enough for a first DiT-S run on 256×256 with pre-computed
   VAE latents and DINOv2 tokens.
 
 ## 1. Server
@@ -33,7 +33,7 @@ _Images in `docs/assets/` are derived from the GrandTour dataset (ETH Zurich, CC
 | CPU | Intel i9-11900H, 8 cores / 16 threads |
 | RAM | 31 GiB (+2 GiB swap) |
 | Disk | single 938 GB NVMe `/` (`~/dataset` is on it), ~540 GB free after this phase |
-| GPU | **NVIDIA GeForce RTX 3080 Laptop GPU, 16 GB VRAM**, 90 W cap, driver 595.99.02, CUDA (driver) 13.2; no CUDA toolkit / nvcc |
+| GPU | **NVIDIA GeForce RTX 3080, 16 GB VRAM**, driver 595.99.02, CUDA (driver) 13.2; no CUDA toolkit / nvcc |
 | Python | system 3.10.12 with pip; **no `python3-venv`** (needs sudo); no conda on PATH (`~/miniconda3` is empty); no ffmpeg |
 | Network | Wi-Fi, ~2–3 MB/s from Hugging Face |
 

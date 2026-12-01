@@ -78,7 +78,7 @@ z_0 (4×32×32) ──► SD-VAE decoder (frozen) ──► 256×256 chase image
 Because the encoder and the VAE are frozen, their outputs are **pre-computed once** per frame;
 training then only reads small tensors (≈ 0.6 MB of DINOv2 tokens + 16 KB latent per frame).
 
-## 6. Measured speed (RTX 3080 Laptop, 16 GB, bf16, `scripts/bench_dit.py`)
+## 6. Measured speed (RTX 3080, 16 GB, bf16, `scripts/bench_dit.py`)
 
 | model | params | batch | steps/s | images/s | peak memory |
 |---|---|---|---|---|---|

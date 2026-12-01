@@ -5,7 +5,7 @@ All numbers below are **measured** on the two held-out validation missions
 are separate recordings with no GNSS overlap with the 10 training missions (46,961 frames).
 Metrics are computed against the splat-rendered chase view (the teacher) at 256×256. The robot
 box and the regions where the splat is empty (alpha < 0.5) are masked out.
-Hardware: RTX 3080 Laptop 16 GB.
+Hardware: RTX 3080 16 GB.
 
 ![C2 demo frames](assets/final_c2_demo_frames.jpg)
 

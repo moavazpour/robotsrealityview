@@ -7,7 +7,7 @@
 #   two in parallel (faster): bash isaac/run_generator.sh 0 2 ; bash isaac/run_generator.sh 1 2 12g
 #                             args: shard index, number of shards, optional RAM cap for that container
 #   pause                   : docker stop rrv_isaacgen rrv_isaacgen1   (resume later with the same commands)
-#   progress                : .venv/bin/python scripts/pipeline_status.py
+#   progress                : tail -f /dataset/isaac_rv_v1/generator.log
 I=${1:-0}; N=${2:-1}; MEM=${3:-}
 OUT=/dataset/isaac_rv_v1
 NAME=rrv_isaacgen; [ "$I" != 0 ] && NAME=rrv_isaacgen$I
