@@ -36,7 +36,9 @@ ap.add_argument("--out", default="/dataset/isaac_rv_v1")
 ap.add_argument("--seed", type=int, default=2026)
 ap.add_argument("--episodes", type=int, default=340)
 ap.add_argument("--ep-frames", type=int, default=300)
-ap.add_argument("--only", default="", help="debug: run only this episode id")
+ap.add_argument("--only", default="", help="run only these episode ids (comma separated)")
+ap.add_argument("--orbit", type=float, default=0.0, help="demo: the chase rig orbits the robot, one turn per this "
+                "many seconds (0 = always behind the robot, as in training)")
 ap.add_argument("--shard", default="0/1", help="i/n: make only plan episodes with index %% n == i "
                 "(several generators in parallel, each in its own container)")
 ap.add_argument("--max-episodes", type=int, default=0, help="debug: stop after N episodes")
@@ -602,6 +604,8 @@ class Episode:
                 set_matrix(ego_cams[c], T_wc @ CV2USD, mpu)
                 T_cams.append(T_wc)
             h2 = np.array([hs[i, 0], hs[i, 1], 0.0])
+            if args.orbit > 0:                       # rotate the whole rig (eye and look-at point) about the robot
+                h2 = rotz(2 * math.pi * i / (args.orbit * FPS)) @ h2
             eye = np.array([ps[i, 0], ps[i, 1], self.occ.floor]) - back * h2 + np.array([0, 0, up])
             tgt = np.array([ps[i, 0], ps[i, 1], self.occ.floor + 0.5 * height]) + ahead * h2
             T_chase = look_at(eye, tgt)
@@ -757,7 +761,7 @@ def main():
     todo = [e for e in mine if not (OUT / e["split"] / e["id"]).exists()
             and not (OUT / e["split"] / (e["id"] + ".skipped")).exists()]
     if args.only:
-        todo = [e for e in plan["episodes"] if e["id"] == args.only]
+        todo = [e for e in plan["episodes"] if e["id"] in args.only.split(",")]
     by_env = {}
     for e in todo:
         by_env.setdefault(e["env"], []).append(e)
