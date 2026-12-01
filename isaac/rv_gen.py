@@ -39,6 +39,10 @@ ap.add_argument("--ep-frames", type=int, default=300)
 ap.add_argument("--only", default="", help="run only these episode ids (comma separated)")
 ap.add_argument("--orbit", type=float, default=0.0, help="demo: the chase rig orbits the robot, one turn per this "
                 "many seconds (0 = always behind the robot, as in training)")
+ap.add_argument("--sweep", type=float, default=0.0, help="demo: the chase rig swings left/right about the robot by "
+                "+- this many degrees (sine, see --sweep-period)")
+ap.add_argument("--sweep-period", type=float, default=20.0, help="seconds per full left-right-left swing")
+ap.add_argument("--set", default="", help="override plan fields of the chosen episodes, e.g. n_people=8,n_clutter=15")
 ap.add_argument("--shard", default="0/1", help="i/n: make only plan episodes with index %% n == i "
                 "(several generators in parallel, each in its own container)")
 ap.add_argument("--max-episodes", type=int, default=0, help="debug: stop after N episodes")
@@ -606,6 +610,8 @@ class Episode:
             h2 = np.array([hs[i, 0], hs[i, 1], 0.0])
             if args.orbit > 0:                       # rotate the whole rig (eye and look-at point) about the robot
                 h2 = rotz(2 * math.pi * i / (args.orbit * FPS)) @ h2
+            if args.sweep > 0:
+                h2 = rotz(math.radians(args.sweep) * math.sin(2 * math.pi * i / (args.sweep_period * FPS))) @ h2
             eye = np.array([ps[i, 0], ps[i, 1], self.occ.floor]) - back * h2 + np.array([0, 0, up])
             tgt = np.array([ps[i, 0], ps[i, 1], self.occ.floor + 0.5 * height]) + ahead * h2
             T_chase = look_at(eye, tgt)
@@ -762,6 +768,10 @@ def main():
             and not (OUT / e["split"] / (e["id"] + ".skipped")).exists()]
     if args.only:
         todo = [e for e in plan["episodes"] if e["id"] in args.only.split(",")]
+        for e in todo:
+            for kv in filter(None, args.set.split(",")):
+                k, v = kv.split("=")
+                e[k] = type(e[k])(float(v)) if isinstance(e[k], (int, float)) else v
     by_env = {}
     for e in todo:
         by_env.setdefault(e["env"], []).append(e)

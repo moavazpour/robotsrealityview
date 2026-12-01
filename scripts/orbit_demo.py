@@ -4,7 +4,11 @@ The episodes come from the Isaac generator with --orbit (the true view is render
 too, so it can be shown and scored), prepared with isaac_prep.py:
     rv_gen.py --out /dataset/isaac_orbit_v1 --orbit 15 --only <ids>
     python scripts/isaac_prep.py --src ~/dataset/isaac_orbit_v1 --dst datasets/isaac_orbit_v1
-    python scripts/orbit_demo.py --ds datasets/isaac_orbit_v1 [--period 15]
+    python scripts/orbit_demo.py --ds datasets/isaac_orbit_v1 [--icon]
+  or a left/right swing in a busy scene, 60 s:
+    rv_gen.py --out /dataset/isaac_sweep_v1 --ep-frames 600 --sweep 90 --sweep-period 20 \
+        --set n_people=8,n_movers=2,n_clutter=15 --only ep0097_warehouse_shelves_jackal
+    python scripts/orbit_demo.py --ds datasets/isaac_sweep_v1 --frames 600 --out outputs/sweep_demo
 The model runs in its real-time mode (hybrid warm start, 4 steps). It was trained ONLY with the camera
 behind the robot; every other angle is new to it. The robot body is drawn from its 3D model (the robot
 pixels of the render), as in Tesla's view; the model does not generate it.
@@ -63,37 +67,48 @@ def orbit_icon(theta, s=320):
     return im
 
 
-def cams_grid(E, j, s):
-    ims = [fit(E.d.inputs[0][E.d.local[E.g[j]], c], s // 2) for c in range(4)]
-    for im, n in zip(ims, ("front", "left", "back", "right")):
+def cams_strip(E, j, s):
+    ims = [fit(E.d.inputs[0][E.d.local[E.g[j]], c], s) for c in range(4)]
+    for im, n in zip(ims, ("front cam", "left cam", "back cam", "right cam")):
         text(im, n, 6, 18, 0.5)
-    return np.concatenate([np.concatenate(ims[:2], 1), np.concatenate(ims[2:], 1)], 0)
+    return np.concatenate(ims, 0)
 
 
-def write(path, E, geom, out, period, with_gt):
+def write(path, E, geom, out, ang, with_gt, icon):
+    """big model output in the middle; on-board cameras small on the left; (true view + geometry on the right)."""
     w = imageio.get_writer(path, fps=10, codec="libx264", quality=8, macro_block_size=8)
     gt, ge, mo = (de.to_u8(x) for x in (E.tgt, geom, out))
-    B = 640
+    S = 176
+    B = 4 * S
     for j in range(E.n):
-        th = 2 * math.pi * j / (period * 10)
         rm = E.robot[j]
         m, g = mo[j].copy(), ge[j].copy()
         m[rm] = gt[j][rm]
         g[rm] = gt[j][rm]
         big = fit(m, B)
-        text(big, "Reality View: model output (real time, 20 fps)", 12, 30, 0.75, YEL, 2)
+        text(big, "Reality View: model output (real time)", 12, 32, 0.8, YEL, 2)
         text(big, "generated only from the 4 on-board cameras", 12, B - 16, 0.6, WHITE)
-        cams = cams_grid(E, j, 320)
-        text(cams, "on-board cameras (input)", 6, 314, 0.5, WHITE)
-        left = np.concatenate([cams, orbit_icon(th)], 0)
-        cols = [left, big]
+        if icon:
+            big[B - 200 - 30:B - 30, B - 200:] = fit(orbit_icon(math.radians(ang[j])), 200)
+        cols = [cams_strip(E, j, S), big]
         if with_gt:
-            gi, ti = fit(g, 320), fit(gt[j], 320)
-            text(gi, "geometry only (no learning)", 8, 22, 0.55)
-            text(ti, "ground truth (simulator)", 8, 22, 0.55)
+            gi, ti = fit(g, B // 2), fit(gt[j], B // 2)
+            text(ti, "ground truth (simulator)", 8, 24, 0.6)
+            text(gi, "geometry only (no learning)", 8, 24, 0.6)
             cols.append(np.concatenate([ti, gi], 0))
         w.append_data(np.concatenate(cols, 1))
     w.close()
+
+
+def view_angle(E):
+    """camera azimuth about the robot per frame from the poses: 0 = behind, + = right side, deg."""
+    meta = [json.loads(l) for l in open(E.src / "meta.jsonl")]
+    out = []
+    for i in E.d.idx[E.g]:
+        T = np.linalg.inv(np.array(meta[i]["T_world_base"])) @ np.array(meta[i]["T_world_chase"])
+        x, y = T[0, 3], T[1, 3]
+        out.append(math.degrees(math.atan2(-y, -x)))
+    return np.array(out)
 
 
 @torch.no_grad()
@@ -101,7 +116,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", default="isaac_c5")
     ap.add_argument("--ds", default="datasets/isaac_orbit_v1")
-    ap.add_argument("--period", type=float, default=15.0, help="seconds per turn (as rendered)")
+    ap.add_argument("--frames", type=int, default=300)
+    ap.add_argument("--icon", action="store_true", help="draw the top-view camera position indicator")
     ap.add_argument("--out", default="outputs/orbit_demo")
     a = ap.parse_args()
     ds = WORK_DIR / a.ds
@@ -115,7 +131,7 @@ def main():
     dino, vae, fm = load_dino(), load_vae(), FrameMetrics()
     metrics = {}
     for k, ep in enumerate(sorted(p.name for p in ds.glob("ep*") if (p / "features/DONE").exists())):
-        E = Episode(ds, ep, cfg["lat_std"], 300)
+        E = Episode(ds, ep, cfg["lat_std"], a.frames)
         tok = torch.cat([tokens(dino, torch.from_numpy(E.d.images(E.g[s:s + 32])).cuda()).bfloat16()
                          for s in range(0, E.n, 32)])
         pri = [E.prior(int(i)) for i in E.d.idx[E.g]]
@@ -123,7 +139,7 @@ def main():
         z = run_hybrid(model, E, contexts(model, E, tok), (F.avg_pool2d(cov, 8) > 0.9).float(), 4000 + k)
         x = dec(vae, z, E.d.lat_std)
         # scores per camera angle (robot pixels excluded, valid frames only)
-        ang = np.array([((360 * j / (a.period * 10)) + 180) % 360 - 180 for j in range(E.n)])
+        ang = view_angle(E)
         bins = {"behind (|a|<45)": np.abs(ang) < 45, "side (45-135)": (np.abs(ang) >= 45) & (np.abs(ang) <= 135),
                 "front (|a|>135)": np.abs(ang) > 135}
         rm_, rg_ = fm(x, E.tgt, E.m, cov), fm(geom, E.tgt, E.m, cov)
@@ -134,8 +150,8 @@ def main():
                                geom_lpips=float(np.nanmean(rg_["lpips"][sel & E.valid])))
                        for b, sel in bins.items()}
         print(ep, json.dumps(metrics[ep]), flush=True)
-        write(out / f"{ep}_orbit_gt.mp4", E, geom, x, a.period, True)
-        write(out / f"{ep}_orbit.mp4", E, geom, x, a.period, False)
+        write(out / f"{ep}_orbit_gt.mp4", E, geom, x, ang, True, a.icon)
+        write(out / f"{ep}_orbit.mp4", E, geom, x, ang, False, a.icon)
         del E, tok, pri
         torch.cuda.empty_cache()
     json.dump(metrics, open(out / "metrics.json", "w"), indent=1)
