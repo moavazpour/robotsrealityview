@@ -96,7 +96,7 @@ class Layout:
             label(d, (x + self.TILE // 2, y + 24), name, self.f_tile)
         v = Image.fromarray(view).resize((self.BIG, self.BIG), Image.LANCZOS)
         im.paste(rounded(v, 12), (self.bx, self.TOP), rounded(v, 12))
-        label(d, (self.bx + self.BIG // 2, self.TOP + 34), "GENERATED THIRD-PERSON VIEW", self.f_big)
+        label(d, (self.bx + self.BIG // 2, self.TOP + 34), "GENERATED REALITY VIEW", self.f_big)
         yb = self.TOP + self.BIG + (self.H - self.TOP - self.BIG) // 2
         d.text((self.M, yb), self.name, font=self.f_foot, fill=WHITE, anchor="lm")
         cx = self.W // 2
