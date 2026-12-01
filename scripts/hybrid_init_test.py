@@ -50,12 +50,38 @@ def run_hybrid(model, E, ctx, cov_lat, seed, restart=0):
     return torch.cat(zs)
 
 
+def demo_video(path, E, geom, model_out, seconds=30):
+    """top: 4 on-board cameras; bottom (larger): geometry + memory | model (hybrid warm) | ground truth."""
+    import cv2
+    import imageio
+    P = 1024 // 3 + 1                                                    # 342 px panels, cropped to 1024
+    w = imageio.get_writer(path, fps=10, codec="libx264", quality=8, macro_block_size=8)
+    gt, ge, mo = (de.to_u8(x[: int(seconds * 10)]) for x in (E.tgt, geom, model_out))
+    for j in range(len(gt)):
+        rm = E.robot[j]
+        cams = np.concatenate([cv2.resize(E.d.inputs[0][E.d.local[E.g[j]], c], (256, 256)) for c in range(4)], 1)
+        row = []
+        for p in (ge[j], mo[j], gt[j]):
+            p = p.copy()
+            p[rm] = gt[j][rm]                                              # robot drawn from its 3D model
+            row.append(cv2.resize(p, (P, P), interpolation=cv2.INTER_CUBIC))
+        frame = np.concatenate([cams, np.concatenate(row, 1)[:, :1024]], 0)
+        for txt, x, y in [("on-board cameras: front / left / back / right (the only image input)", 8, 20),
+                          ("geometry + memory (no learning)", 8, 276), ("model output (20 fps mode)", 8 + P, 276),
+                          ("ground truth", 8 + 2 * P, 276)]:
+            cv2.putText(frame, txt, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 3, cv2.LINE_AA)
+            cv2.putText(frame, txt, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 0), 1, cv2.LINE_AA)
+        w.append_data(frame)
+    w.close()
+
+
 @torch.no_grad()
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", default="isaac_c5")
     ap.add_argument("--n", type=int, default=6, help="episodes per split")
     ap.add_argument("--frames", type=int, default=150)
+    ap.add_argument("--video", nargs="*", default=[], help="only write hybrid demo videos for these episodes")
     a = ap.parse_args()
     ds = WORK_DIR / "datasets" / "isaac_v1"
     train_multi.DS_ROOT = ds
@@ -66,6 +92,19 @@ def main():
     sw = json.load(open(out / "sweep.json"))
     model = load_model(WORK_DIR / sw["best_warm"])[0]
     dino, vae, fm = load_dino(), load_vae(), FrameMetrics()
+    if a.video:
+        for k, ep in enumerate(a.video):
+            E = Episode(ds, ep, cfg["lat_std"], 300)
+            tok = torch.cat([tokens(dino, torch.from_numpy(E.d.images(E.g[s:s + 32])).cuda()).bfloat16()
+                             for s in range(0, E.n, 32)])
+            pri = [E.prior(int(i)) for i in E.d.idx[E.g]]
+            geom, cov = torch.stack([p[0] for p in pri]), torch.stack([p[1] for p in pri])[:, None]
+            z = run_hybrid(model, E, contexts(model, E, tok), (F.avg_pool2d(cov, 8) > 0.9).float(), 3000 + k)
+            demo_video(out / "videos" / f"{ep}_demo.mp4", E, geom, dec(vae, z, E.d.lat_std))
+            print("video", ep, flush=True)
+            del E, tok, pri
+            torch.cuda.empty_cache()
+        return
     modes = ["warm_prior", "warm_prev_r30", "hybrid", "hybrid_r30"]
     res = {}
     for split, lst in (("val_seen", seen), ("val_unseen", unseen)):

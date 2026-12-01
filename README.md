@@ -1,21 +1,24 @@
 # Robots Reality View
 
-A live, stable **third-person view** of a legged robot and its surroundings, rendered from a
-virtual camera above and behind the robot and generated **only from the robot's own on-board
-cameras**. It is a personal take on the "Reality View" idea from Tesla FSD, applied to a quadruped.
+A live, stable **third-person view** of a robot and its surroundings, seen from a virtual camera
+above and behind the robot, and generated **only from the robot's own on-board cameras**. It is my
+take on the "Reality View" idea from Tesla FSD, applied to mobile robots (wheeled, legged,
+humanoid).
 
-> **Status: Phase 3 done – model C2 trained on 10 GrandTour missions, evaluated on 2 held-out
-> missions; real-time with TAESD (≈23 fps at 3 steps on an RTX 3080 Laptop).**
-> Results and an honest assessment: [docs/05-results.md](docs/05-results.md).
-> Earlier notes: [00](docs/00-data-exploration.md), [01](docs/01-chase-dataset-and-model.md),
-> [02](docs/02-training-setup.md), [03](docs/03-sanity-run-results.md),
-> [04](docs/04-multi-mission-data.md).
+> **Status: proof of concept, done.** A 40 M-parameter diffusion transformer trained on one
+> laptop GPU. It generates the chase view at **20 fps** and beats a pure geometry baseline by
+> **+3.6 dB PSNR in known buildings and +6.3 dB in a building it has never seen**, with a hybrid warm start
+> (no extra training). The main remaining limit is measured: too few training environments.
+> Full results: [docs/06-isaac-results.md](docs/06-isaac-results.md).
 
-![demo frames](docs/assets/final_c2_demo_frames.jpg)
+![demo frames](docs/assets/isaac_demo_frames.jpg)
+
+*Top: the 4 on-board cameras (the only image input). Bottom: geometry + memory (no learning), the
+model in three inference modes, and the true chase view.*
 
 ## Why
 
-When teleoperating a quadruped today, the operator:
+When teleoperating a robot today, the operator:
 
 - sees only the shaky forward camera,
 - has to switch between several cameras by hand, and
@@ -24,98 +27,102 @@ When teleoperating a quadruped today, the operator:
 A virtual **chase camera** solves all three: one stable view that shows the robot in its
 environment, like a third-person video game camera.
 
-## Approach
+## How it works
 
-A generative transformer model:
-
-- **Input:** the three on-board HDR images (front, left, right) at time *t*
-- **Encoder:** frozen pretrained ViT (DINOv2) → feature tokens per camera
-- **Generator:** a small Diffusion Transformer (DiT) in the latent space of a pretrained image VAE,
-  conditioned on the camera tokens via cross-attention
-- **Temporal warm start:** each frame starts from the previous output plus partial noise and runs
-  only a few denoising steps; trained with noise augmentation on the previous frame
-  (Diffusion-Forcing style)
-- **Output:** a chase-camera image (256×256 to start)
-
-There is no real camera behind the robot, so training targets are rendered offline from the
-dataset's pre-built Gaussian splats (a *teacher* used only to make training data; at inference
-the model sees only the on-board cameras).
-
-## Dataset
-
-This project uses the **GrandTour** dataset (ETH Zurich, Robotic Systems Lab): an ANYmal-D
-quadruped carrying the Boxi sensor payload (HDR + Alphasense + ZED2i cameras, three LiDARs,
-RTK-GNSS/INS, several IMUs, a total station).
-
-- Website: <https://grand-tour.leggedrobotics.com/>
-- Hugging Face: <https://huggingface.co/datasets/leggedrobotics/grand_tour_dataset>
-- Licence: data **CC BY-SA 4.0**, software **MIT**
-
-If you use this work, please cite the dataset:
-
-> Frey, Tuna, et al. *GrandTour dataset paper*, arXiv:2602.18164, 2026.
-> <https://arxiv.org/abs/2602.18164>
-
-<!-- TODO: replace with the official BibTeX from the arXiv page / dataset website. -->
-
-```bibtex
-@article{frey2026grandtour,
-  author  = {Frey, Jonas and Tuna, Turcan and others},
-  journal = {arXiv preprint arXiv:2602.18164},
-  year    = {2026}
-}
+```
+4 on-board RGB-D cameras ──► DINOv2 tokens ────────────────────────────┐
+        │                                                               ▼
+        └─► back-project with depth, current frame + last 2 s ──► geometric prior ──► Diffusion Transformer ──► chase view
+                                                                        ▲            (SD-VAE latent space)        │
+                                       previous output frame ───────────┴──────────────────────────────────────────┘
 ```
 
-No dataset files are stored in this repository.
+- **Geometry first:** pixels the cameras saw are re-projected into the chase view, using their
+  depth and the poses of the last 2 s (spatial memory). This is accurate (depth error 4 %) but
+  leaves holes, for example under and behind the robot.
+- **Generative model:** a small diffusion transformer (rectified flow) gets the camera tokens, the
+  geometric prior and the previous frame. It repairs the warping artefacts and fills the holes.
+- **Temporal warm start:** each frame starts from the previous output or from the geometry, partly
+  noised, and needs only 3–4 denoising steps. Fast and without flicker.
+- **The robot itself** is drawn from its 3D model (as Tesla draws the car), so the model never has
+  to generate it.
+
+## Project path
+
+| phase | data | result |
+|---|---|---|
+| 1 | **GrandTour** (ETH Zurich): real ANYmal-D recordings. Chase targets rendered from Gaussian splats | pipeline works. Weak targets (splat artefacts), only 3 cameras without depth. [05-results.md](docs/05-results.md) |
+| 2 | **Isaac Sim**, my own generator: 325 episodes, 14 robots, 6 buildings, people, clutter, lighting. The **true** chase view, plus 4 RGB-D cameras | the model in this README. [06-isaac-results.md](docs/06-isaac-results.md) |
+
+Notes per step: [00 data](docs/00-data-exploration.md), [01 dataset + model](docs/01-chase-dataset-and-model.md),
+[02 training](docs/02-training-setup.md), [03 sanity run](docs/03-sanity-run-results.md),
+[04 multi-mission data](docs/04-multi-mission-data.md), [05 GrandTour results](docs/05-results.md),
+[06 Isaac results](docs/06-isaac-results.md).
+
+## Key results (Isaac Sim, held-out episodes)
+
+Real-time mode (hybrid warm start, 4 steps, TAESD decoder). 6 + 6 episodes, PSNR / LPIPS:
+
+| | known buildings | new building |
+|---|---|---|
+| geometry + memory (no learning) | 19.6 / 0.291 | 13.4 / 0.392 |
+| **model, hybrid warm start** | **23.2 / 0.136** | **19.7 / 0.302** |
+| episodes where the model is better | 6 / 6 | 6 / 6 |
+| speed (RTX 3080 Laptop) | 20 fps | 20 fps |
+
+On the full test set (23 + 23 episodes, 30 s each), slow cold sampling reaches 24.4 / 0.127 in
+known buildings. No drift was measured over 30 s in any mode.
+
+**What I learned:** the generative model is very good at filling what the cameras can't see, but
+in a new building it partly "remembers" the training buildings and paints over correct geometry.
+Anchoring the start of every frame to the geometry, and using the previous frame only in the holes,
+fixed most of this without retraining. The next real step would be more environments, not more
+training steps (evidence in [06](docs/06-isaac-results.md)).
 
 ## Repository layout
 
 ```
-src/realityview/   loaders: zarr topics, calibration, poses, images, splats
-scripts/           small single-command tools (see below)
-docs/              findings and design notes
-notebooks/         exploration notebooks
-outputs/           generated previews (git-ignored)
-extracted/         extracted data samples (git-ignored)
+isaac/             Isaac Sim dataset generator (runs in the Isaac Sim container)
+src/realityview/   model (ChaseDiT, rectified flow), loaders, pretrained wrappers
+scripts/           data prep, training, evaluation, reports (single-command tools)
+docs/              findings, design notes and results per phase
 ```
+
+## Main scripts
+
+```bash
+python scripts/isaac_prep.py                    # Isaac episodes -> features + geometric prior
+python scripts/train_multi.py --name isaac_c5   # train ChaseDiT
+python scripts/isaac_deep_eval.py --sweep       # pick the best checkpoint
+python scripts/isaac_deep_eval.py --n-unseen 23 --videos 3 --latency   # full evaluation + videos
+python scripts/deep_eval_report.py              # tables, drift plot
+```
+
+GrandTour-phase tools (data inventory, splat rendering, chase dataset) are described in
+[01](docs/01-chase-dataset-and-model.md) and [04](docs/04-multi-mission-data.md).
 
 ## Setup
 
-Python ≥ 3.10. Using [uv](https://github.com/astral-sh/uv):
+Python 3.10 with [uv](https://github.com/astral-sh/uv):
 
 ```bash
-uv venv -p 3.10 .venv          # 3.10: prebuilt gsplat wheels are cp310 only
+uv venv -p 3.10 .venv
 uv pip install -e . setuptools
-# for rendering splat targets and training (CUDA 12.x, no CUDA toolkit needed):
 uv pip install torch==2.4.1 --index-url https://download.pytorch.org/whl/cu124
-uv pip install "gsplat==1.5.3+pt24cu124" --extra-index-url https://docs.gsplat.studio/whl/pt24cu124
 ```
 
-Paths are set by environment variables (defaults in brackets):
-`RRV_DATASET_ROOT` [`~/dataset/grand_tour`], `RRV_MISSION` [`2024-11-04-10-57-34`],
-`RRV_WORK_DIR` [repo root; `extracted/` and `outputs/` go here].
+Paths are set by environment variables: `RRV_DATASET_ROOT`, `RRV_WORK_DIR` (the repo root by
+default). No dataset files are stored in this repository.
 
-The mission's `data/*.tar` (zarr topics) must be extracted once into
-`extracted/<mission>/data/`. Image tars are read in place, or from a sample made with
-`extract_images.py`.
+## Data credits
 
-## Scripts
+Phase 1 uses the **GrandTour** dataset (ETH Zurich, Robotic Systems Lab;
+<https://grand-tour.leggedrobotics.com/>, data CC BY-SA 4.0):
 
-```bash
-python scripts/inventory_data.py --md outputs/data_inventory.md  # every zarr topic: fields, rates
-python scripts/check_frames.py                 # camera sync + pose sources vs. splat world frame
-python scripts/extract_images.py               # sample frames from the HDR tars (asks first)
-python scripts/contact_sheet.py                # left|front|right grid at several timestamps
-python scripts/preview_video.py --seconds 30   # side-by-side MP4 of the three HDR cameras
-python scripts/plot_trajectory.py              # top-down trajectory + splat coverage
-python scripts/splat_stats.py                  # Gaussian count, bbox, coverage per splat slice
-python scripts/render_splat_chase.py --slice 895d56fe --video   # validate splat + chase-cam render
-python scripts/build_chase_dataset.py          # training dataset: 3 HDR inputs + chase target per frame
-python scripts/bench_dit.py                    # DiT training/inference speed on this GPU
-```
+> Frey, Tuna, et al. *GrandTour dataset paper*, arXiv:2602.18164, 2026.
 
-Dataset format and model plan: [docs/01-chase-dataset-and-model.md](docs/01-chase-dataset-and-model.md).
+Phase 2 uses NVIDIA Isaac Sim and its sample assets to generate synthetic data.
 
 ## Licence
 
-Code: MIT. Dataset: CC BY-SA 4.0 (ETH Zurich, see above).
+Code: MIT.
