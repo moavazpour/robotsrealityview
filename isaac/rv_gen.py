@@ -42,6 +42,8 @@ ap.add_argument("--orbit", type=float, default=0.0, help="demo: the chase rig or
 ap.add_argument("--sweep", type=float, default=0.0, help="demo: the chase rig swings left/right about the robot by "
                 "+- this many degrees (sine, see --sweep-period)")
 ap.add_argument("--sweep-period", type=float, default=20.0, help="seconds per full left-right-left swing")
+ap.add_argument("--smooth-yaw", type=float, default=0.5, help="chase rig heading smoothing, s (training: 0.5)")
+ap.add_argument("--smooth-pos", type=float, default=0.3, help="chase rig position smoothing, s (training: 0.3)")
 ap.add_argument("--set", default="", help="override plan fields of the chosen episodes, e.g. n_people=8,n_clutter=15")
 ap.add_argument("--shard", default="0/1", help="i/n: make only plan episodes with index %% n == i "
                 "(several generators in parallel, each in its own container)")
@@ -585,9 +587,9 @@ class Episode:
         back = float(np.clip(3.6 * height, 1.6, 3.6)) * ep["chase_back"]
         up = float(np.clip(1.9 * height, 0.9, 2.1)) * ep["chase_up"]
         ahead = float(np.clip(2.0 * height, 0.8, 1.8))
-        hs = gaussian_smooth(np.stack([np.cos(yaw), np.sin(yaw)], 1), 0.5 * FPS)
+        hs = gaussian_smooth(np.stack([np.cos(yaw), np.sin(yaw)], 1), args.smooth_yaw * FPS)
         hs /= np.linalg.norm(hs, axis=1, keepdims=True)
-        ps = gaussian_smooth(xy, 0.3 * FPS)
+        ps = gaussian_smooth(xy, args.smooth_pos * FPS)
         base_z = self.occ.floor + z_off
         for d in ("ego/cam0", "ego/cam1", "ego/cam2", "ego/cam3", "ego_depth", "chase", "chase_aux"):
             (out_dir / d).mkdir(parents=True, exist_ok=True)
@@ -650,7 +652,7 @@ class Episode:
                      T_base_cam=[np.round(look_at(o, o + np.array([math.cos(a), math.sin(a), -0.12])), 5).tolist()
                                  for o, a in mounts]),
             chase=dict(res=CHASE_RES, hfov_deg=CHASE_HFOV, K=K_chase, back_m=back, up_m=up, ahead_m=ahead,
-                       smooth_yaw_s=0.5, smooth_pos_s=0.3),
+                       smooth_yaw_s=args.smooth_yaw, smooth_pos_s=args.smooth_pos),
             conventions="metres; world z up; T_world_* camera poses in OpenCV axes (x right, y down, z forward); "
                         "depth = distance to image plane; chase_aux robot_mask = ego robot pixels",
         ), open(out_dir / "info.json", "w"), indent=1)
