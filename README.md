@@ -1,6 +1,8 @@
 # Robots Reality View
 
-![Reality View demo](docs/assets/demo.gif)
+<p align="center">
+  <img src="docs/assets/demo.gif" width="700">
+</p>
 
 *Left: the robot's 4 on-board cameras. Middle: the generated third-person view, produced in real time
 from those 4 cameras only, while the virtual camera swings around the robot.*
