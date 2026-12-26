@@ -119,6 +119,7 @@ def main() -> None:
     ap.add_argument("--eval-every", type=int, default=200)
     ap.add_argument("--sample-every", type=int, default=400, help="0 = never")
     ap.add_argument("--n-sample", type=int, default=6)
+    ap.add_argument("--max-oom", type=int, default=50, help="stop after this many steps without enough memory")
     ap.add_argument("--n-val", type=int, default=24)
     ap.add_argument("--max-hole", type=float, default=0.6)
     args = ap.parse_args()
@@ -261,7 +262,7 @@ def main() -> None:
             torch.cuda.empty_cache()
             ooms += 1
             print(f"step {step}: out of memory ({ooms})", flush=True)
-            if ooms > 50:
+            if ooms > args.max_oom:
                 raise
             time.sleep(20)
             continue

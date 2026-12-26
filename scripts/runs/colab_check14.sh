@@ -16,6 +16,6 @@ for k in 2024-11-03-07-52-45 2024-11-04-13-07-13 2024-11-04-10-57-34 2024-11-25-
 done
 rm -rf "$R"
 python scripts/train_vace.py --data "$D" --cache "$ROOT/check_latents14" --out "$R" --model 14B --quant "$QUANT" \
-    --steps 20 --eval-every 20 --n-val 2 --sample-every 20 --n-sample 2 --hours 1 &&
+    --max-oom 3 --steps 20 --eval-every 20 --n-val 2 --sample-every 20 --n-sample 2 --hours 1 &&
   python scripts/eval_real.py --data "$D" --run "$R" --quant "$QUANT" --out "$KEEP/check_eval_14B_q$QUANT" --n-test 2 --n-cal 2 --seeds 2 --steps 10
 C=$?; echo "$(date +%T) 14B check with $QUANT bits ended with code $C"; exit $C
