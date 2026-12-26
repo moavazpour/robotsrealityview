@@ -30,7 +30,13 @@ fi
 read -r MODEL STEPS < "$PLAN"
 say "plan: $MODEL, $STEPS steps, at most $HOURS h"
 R=$KEEP/vace$MODEL
-building || { bash scripts/runs/colab_vace.sh data >> $ROOT/data.log 2>&1 & }
+# up to three rounds: a mission can fail because another process had filled the GPU
+complete() { [ "$(ls "$KEEP/real_v1" | grep -c 'tar$')" -ge 28 ]; }
+( for i in 1 2 3; do
+    while building; do sleep $POLL; done
+    bash scripts/runs/colab_vace.sh data >> $ROOT/data.log 2>&1
+    complete && break
+  done ) & DATA=$!
 T=(--data "$D" --latent-archive "$KEEP/latents_v1" --out "$R" --model "$MODEL")
 mkdir -p "$R"; [ -f "$R/text.pt" ] || cp "$ROOT/check_$MODEL/text.pt" "$R/" 2>/dev/null
 python scripts/train_vace.py "${T[@]}" --grow --hours "$HOURS" --steps "$STEPS" >> $ROOT/train.log 2>&1 & TRAIN=$!
@@ -38,7 +44,7 @@ sleep $((POLL * 6))   # the restore of finished latents must not run twice at th
 python scripts/train_vace.py "${T[@]}" --follow >> $ROOT/latents.log 2>&1 &
 wait $TRAIN; C=$?; say "training ended with code $C"
 [ $C = 0 ] || exit $C
-while building; do sleep $POLL; done
+wait $DATA; complete || say "WARNING: missions are missing, see data.log"
 [ "$MODEL" = 14B ] && E="--n-test 20 --n-cal 8 --n-select 4 --seeds 3" || E=""
 python scripts/eval_real.py --data "$D" --run "$R" --out "$KEEP/real_eval_$MODEL" $E > $ROOT/eval.log 2>&1
 say "ALL DONE, code $?"
