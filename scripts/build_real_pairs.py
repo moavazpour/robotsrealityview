@@ -55,6 +55,15 @@ def extract(mission: str, raw: Path, work: Path) -> None:
                 tar.extractall(dst)
 
 
+def pack(folder: Path, ark: Path) -> None:
+    """Copy a finished folder to permanent storage as one tar (complete or absent, never partial)."""
+    ark.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ark.with_suffix(".part")
+    with tarfile.open(tmp, "w") as tar:
+        tar.add(folder, arcname=folder.name)
+    tmp.rename(ark)
+
+
 def build(args) -> None:
     import cv2
     import numpy as np
@@ -173,6 +182,7 @@ def main() -> None:
     ap.add_argument("--jobs", type=int, default=3)
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--delete-raw", action="store_true", help="delete each mission's download after building it")
+    ap.add_argument("--archive", type=Path, help="permanent folder: one tar per finished mission, restored from there")
     args = ap.parse_args()
     raw = Path(os.environ.get("RRV_DATASET_ROOT", "~/dataset/grand_tour")).expanduser()
     work = Path(os.environ.get("RRV_WORK_DIR", REPO)).expanduser()
@@ -182,10 +192,18 @@ def main() -> None:
         done = Path(args.out) / args.mission / "done"
         if done.exists():
             return
+        ark = args.archive / f"{args.mission}.tar" if args.archive else None
+        if ark and ark.exists():
+            with tarfile.open(ark) as tar:
+                tar.extractall(args.out)
+            print(f"{args.mission}: restored from {ark}", flush=True)
+            return
         fetch(args.mission, raw)
         extract(args.mission, raw, work)
         build(args)
         done.touch()
+        if ark:
+            pack(done.parent, ark)
         if args.delete_raw:
             shutil.rmtree(raw / args.mission)
             shutil.rmtree(work / "extracted" / args.mission)
@@ -194,7 +212,9 @@ def main() -> None:
     def one(m):
         a = [sys.executable, __file__, "--mission", m, "--out", args.out, "--frames", str(args.frames), "--stride",
              str(args.stride), "--max-clips", str(args.max_clips), "--device", args.device]
-        r = subprocess.run(a + (["--delete-raw"] if args.delete_raw else []))
+        a += ["--delete-raw"] if args.delete_raw else []
+        a += ["--archive", str(args.archive)] if args.archive else []
+        r = subprocess.run(a)
         return m, r.returncode
 
     with ThreadPoolExecutor(args.jobs) as ex:

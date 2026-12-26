@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import tarfile
 import time
 from pathlib import Path
 
@@ -26,8 +27,7 @@ def clip_paths(data: Path, split: str) -> list[Path]:
     return sorted(p for m in SPLITS[split] for p in (data / m).glob("*.npz") if ".tmp" not in p.name)
 
 
-def cache_latents(paths, data: Path, cache: Path, vae, det, max_hole: float) -> list[Path]:
-    out = []
+def cache_latents(paths, data: Path, cache: Path, vae, det, max_hole: float) -> None:
     for n, p in enumerate(paths):
         dst = cache / p.relative_to(data).with_suffix(".pt")
         if not dst.exists():
@@ -42,15 +42,39 @@ def cache_latents(paths, data: Path, cache: Path, vae, det, max_hole: float) -> 
                                 ctrl=V.control(vae, x["prev"], x["hole"])[0].half().cpu()), dst)
             if n % 50 == 0:
                 print(f"latents {n}/{len(paths)}", flush=True)
-        if dst.stat().st_size > 10_000:
-            out.append(dst)
-    return out
+
+
+def sync_latents(cache: Path, archive: Path | None, restore: bool) -> None:
+    """Keep the latent cache in permanent storage, one tar per mission. The 1.3B and the 14B model
+    share the VAE, so a second machine needs only these tars, not the raw data."""
+    if archive is None:
+        return
+    archive.mkdir(parents=True, exist_ok=True)
+    if restore:
+        for a in sorted(archive.glob("*.tar")):
+            if not (cache / a.stem).exists():
+                cache.mkdir(parents=True, exist_ok=True)
+                with tarfile.open(a) as tar:
+                    tar.extractall(cache)
+        return
+    for d in sorted(p for p in cache.iterdir() if p.is_dir()):
+        a = archive / f"{d.name}.tar"
+        if not a.exists():
+            with tarfile.open(a.with_suffix(".part"), "w") as tar:
+                tar.add(d, arcname=d.name)
+            a.with_suffix(".part").rename(a)
+
+
+def usable(cache: Path, split: str) -> list[Path]:
+    return sorted(p for m in SPLITS[split] for p in (cache / m).glob("*.pt") if p.stat().st_size > 10_000)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", type=Path, default=Path("datasets/real_v1"))
     ap.add_argument("--cache", type=Path, default=None, help="latent cache, default <data>_latents")
+    ap.add_argument("--latent-archive", type=Path, help="permanent copy of the latent cache")
+    ap.add_argument("--latents-only", action="store_true", help="stop after caching latents")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--model", choices=list(V.MODELS), default="14B")
     ap.add_argument("--rank", type=int, default=64)
@@ -76,13 +100,19 @@ def main() -> None:
     ctx = torch.load(emb)[:1].to(dev, torch.bfloat16)
 
     cache = args.cache or args.data.with_name(args.data.name + "_latents")
-    vae = AutoencoderKLWan.from_pretrained(repo, subfolder="vae", torch_dtype=torch.bfloat16).to(dev)
-    det = V.person_detector(dev)
-    train = cache_latents(clip_paths(args.data, "train"), args.data, cache, vae, det, args.max_hole)
-    val = cache_latents(clip_paths(args.data, "val"), args.data, cache, vae, det, args.max_hole)
+    sync_latents(cache, args.latent_archive, restore=True)
+    if any(clip_paths(args.data, sp) for sp in ("train", "val")):  # absent on a machine that has only latents
+        vae = AutoencoderKLWan.from_pretrained(repo, subfolder="vae", torch_dtype=torch.bfloat16).to(dev)
+        det = V.person_detector(dev)
+        for sp in ("train", "val"):
+            cache_latents(clip_paths(args.data, sp), args.data, cache, vae, det, args.max_hole)
+        del vae, det
+        sync_latents(cache, args.latent_archive, restore=False)
+    if args.latents_only:
+        return
+    train, val = usable(cache, "train"), usable(cache, "val")
     val = val[:: max(1, len(val) // args.n_val)][: args.n_val]
     assert train and val, "no clips"
-    del vae, det
     torch.cuda.empty_cache()
     print(f"{len(train)} training clips, {len(val)} validation clips", flush=True)
 

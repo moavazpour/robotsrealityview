@@ -26,12 +26,11 @@ else
   # without Drive the checkpoints would be lost with the session
   [ -d /content/drive/MyDrive ] || [ -n "${NO_DRIVE:-}" ] || { echo "Google Drive is not mounted"; exit 1; }
   mkdir -p "$KEEP"
-  [ -f "$KEEP/real_v1.tar" ] && [ ! -d "$D" ] && tar xf "$KEEP/real_v1.tar" -C /content
-  build --split test --max-clips 60 --out "$D"
-  build --split val --max-clips 40 --out "$D"
+  A=(--archive "$KEEP/real_v1" --out "$D")
+  build --split test --max-clips 60 "${A[@]}"
+  build --split val --max-clips 40 "${A[@]}"
   # a mission that fails is reported and left out, it does not stop the run
-  build --split train --max-clips 90 --out "$D" || echo "WARNING: some training missions failed"
-  [ -f "$KEEP/real_v1.tar" ] || { tar cf "$KEEP/real_v1.tmp" -C /content real_v1 && mv "$KEEP/real_v1.tmp" "$KEEP/real_v1.tar"; }
-  python scripts/train_vace.py --data "$D" --out "$R" --model "$MODEL" --hours "${HOURS:-8}"
-  python scripts/eval_real.py --data "$D" --run "$R" --out "$KEEP/real_eval"
+  build --split train --max-clips 90 "${A[@]}" || echo "WARNING: some training missions failed"
+  python scripts/train_vace.py --data "$D" --latent-archive "$KEEP/latents_v1" --out "$R" --model "$MODEL" --hours "${HOURS:-8}"
+  python scripts/eval_real.py --data "$D" --run "$R" --out "$KEEP/real_eval_$MODEL"
 fi
