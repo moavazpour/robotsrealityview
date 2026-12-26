@@ -16,7 +16,7 @@ KEEP=${KEEP:-$ROOT/drive/MyDrive/realityview}    # survives the session
 export RRV_DATASET_ROOT=$ROOT/raw RRV_WORK_DIR=$ROOT/work PYTHONPATH=src
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True HF_HUB_ENABLE_HF_TRANSFER=0
 mkdir -p $ROOT/raw $ROOT/work
-build() { python scripts/build_real_pairs.py --jobs 3 --delete-raw "$@"; }
+build() { python scripts/build_real_pairs.py --jobs "${JOBS:-3}" --delete-raw "$@"; }
 if [ "$MODE" = setup ]; then
   pip -q install "zarr<3" lpips ftfy diffusers transformers peft accelerate safetensors scikit-image scipy opencv-python-headless pyyaml pytest
   python -m pytest -q tests/test_vace.py
