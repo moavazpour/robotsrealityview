@@ -44,7 +44,7 @@ else
   mkdir -p "$KEEP"
   # a copy of the log in the permanent folder, so progress can be followed from outside
   exec > >(tee -a "$ROOT/run.log") 2>&1
-  ( while sleep 120; do cp "$ROOT/run.log" "$KEEP/run_$MODEL.log"; done ) & LOGGER=$!
+  ( while sleep 120 && kill -0 $$ 2>/dev/null; do cp "$ROOT/run.log" "$KEEP/run_$MODEL.log"; done ) & LOGGER=$!
   trap 'sleep 1; cp "$ROOT/run.log" "$KEEP/run_$MODEL.log"; kill $LOGGER' EXIT
   A=(--archive "$KEEP/real_v1" --out "$D")
   build --split test --max-clips 60 "${A[@]}"

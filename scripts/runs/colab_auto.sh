@@ -11,7 +11,7 @@ export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 [ -d "$KEEP" ] || { echo "no permanent folder $KEEP (is Drive mounted?)"; exit 1; }
 RUN=scripts/runs/colab_vace.sh
 mkdir -p "$KEEP/logs"
-( while sleep 60; do cp $ROOT/*.log "$KEEP/logs/"; done ) & LOGGER=$!
+( while sleep 60 && kill -0 $$ 2>/dev/null; do cp $ROOT/*.log "$KEEP/logs/"; done ) & LOGGER=$!
 trap 'cp $ROOT/*.log "$KEEP/logs/"; kill $LOGGER' EXIT
 
 GB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | awk '{print int($1/1000)}')

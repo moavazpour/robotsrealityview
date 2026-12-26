@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import tarfile
 import time
 from pathlib import Path
@@ -33,15 +34,46 @@ def cache_latents(paths, data: Path, cache: Path, vae, det, max_hole: float) -> 
         if not dst.exists():
             c = V.load_clip(p)
             dst.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dst.with_suffix(f".tmp{os.getpid()}")
             if c["meta"]["hole"] > max_hole:
-                torch.save(None, dst)
+                torch.save(None, tmp)
             else:
                 x = {k: c[k][None].to(vae.device) for k in ("tgt", "prev", "hole")}
                 torch.save(dict(w=V.static_weight(det, [x["tgt"][0], x["prev"][0]]).half(),
                                 z0=V.encode(vae, x["tgt"])[0].half().cpu(),
-                                ctrl=V.control(vae, x["prev"], x["hole"])[0].half().cpu()), dst)
+                                ctrl=V.control(vae, x["prev"], x["hole"])[0].half().cpu()), tmp)
+            tmp.rename(dst)
             if n % 50 == 0:
                 print(f"latents {n}/{len(paths)}", flush=True)
+
+
+def encode_missions(args, repo: str, cache: Path, dev: str) -> None:
+    """Latents of every mission with clips; with --follow, of each mission as soon as it is built."""
+    from diffusers import AutoencoderKLWan
+
+    vae = AutoencoderKLWan.from_pretrained(repo, subfolder="vae", torch_dtype=torch.bfloat16).to(dev)
+    det = V.person_detector(dev)
+    todo = [*SPLITS["val"], *SPLITS["train"]]
+    t_new = time.time()
+    while todo:
+        for m in list(todo):
+            if (cache / m / ".done").exists():
+                todo.remove(m)
+            elif not args.follow or (args.data / m / "done").exists():
+                paths = sorted(p for p in (args.data / m).glob("*.npz") if ".tmp" not in p.name)
+                if paths:
+                    cache_latents(paths, args.data, cache, vae, det, args.max_hole)
+                    (cache / m / ".done").touch()
+                    if args.latent_archive:
+                        archive_latents(cache / m, args.latent_archive)
+                    print(f"latents of {m} ready, {len(todo) - 1} missions left", flush=True)
+                todo.remove(m)
+                t_new = time.time()
+        if todo and (not args.follow or time.time() - t_new > 3600):  # a mission that failed never arrives
+            print("no latents for", todo)
+            break
+        if todo:
+            time.sleep(10 if args.follow else 0)
 
 
 def restore_latents(cache: Path, archive: Path) -> None:
@@ -58,9 +90,9 @@ def archive_latents(folder: Path, archive: Path) -> None:
     a = archive / f"{folder.name}.tar"
     if folder.exists() and not a.exists():
         archive.mkdir(parents=True, exist_ok=True)
-        with tarfile.open(a.with_suffix(".part"), "w") as tar:
+        with tarfile.open(a.with_suffix(f".part{os.getpid()}"), "w") as tar:
             tar.add(folder, arcname=folder.name)
-        a.with_suffix(".part").rename(a)
+        a.with_suffix(f".part{os.getpid()}").rename(a)
 
 
 def usable(cache: Path, split: str) -> list[Path]:
@@ -73,6 +105,9 @@ def main() -> None:
     ap.add_argument("--cache", type=Path, default=None, help="latent cache, default <data>_latents")
     ap.add_argument("--latent-archive", type=Path, help="permanent copy of the latent cache")
     ap.add_argument("--latents-only", action="store_true", help="stop after caching latents")
+    ap.add_argument("--follow", action="store_true", help="only encode latents, mission by mission while they are built")
+    ap.add_argument("--grow", action="store_true", help="train on the latents that exist and pick up new ones on the way")
+    ap.add_argument("--min-clips", type=int, default=150, help="with --grow: start when this many training clips exist")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--model", choices=list(V.MODELS), default="14B")
     ap.add_argument("--rank", type=int, default=64)
@@ -81,6 +116,8 @@ def main() -> None:
     ap.add_argument("--steps", type=int, default=4000, help="optimizer steps (cosine schedule)")
     ap.add_argument("--hours", type=float, default=8)
     ap.add_argument("--eval-every", type=int, default=200)
+    ap.add_argument("--sample-every", type=int, default=400, help="0 = never")
+    ap.add_argument("--n-sample", type=int, default=6)
     ap.add_argument("--n-val", type=int, default=24)
     ap.add_argument("--max-hole", type=float, default=0.6)
     args = ap.parse_args()
@@ -100,16 +137,14 @@ def main() -> None:
     cache = args.cache or args.data.with_name(args.data.name + "_latents")
     if args.latent_archive:
         restore_latents(cache, args.latent_archive)
-    if any(clip_paths(args.data, sp) for sp in ("train", "val")):  # absent on a machine that has only latents
-        vae = AutoencoderKLWan.from_pretrained(repo, subfolder="vae", torch_dtype=torch.bfloat16).to(dev)
-        det = V.person_detector(dev)
-        for sp in ("train", "val"):
-            for m in SPLITS[sp]:
-                cache_latents(sorted(p for p in clip_paths(args.data, sp) if p.parent.name == m), args.data, cache, vae, det, args.max_hole)
-                if args.latent_archive:
-                    archive_latents(cache / m, args.latent_archive)
-        del vae, det
-    if args.latents_only:
+    if args.grow:  # another process (--follow) writes the latents while this one trains
+        ready = lambda: all((cache / m / ".done").exists() for m in SPLITS["val"]) and len(usable(cache, "train")) >= args.min_clips
+        while not ready():
+            time.sleep(10)
+        t_start = time.time()
+    elif any(clip_paths(args.data, sp) for sp in ("train", "val")):  # absent on a machine that has only latents
+        encode_missions(args, repo, cache, dev)
+    if args.latents_only or args.follow:
         return
     train, val = usable(cache, "train"), usable(cache, "val")
     val = val[:: max(1, len(val) // args.n_val)][: args.n_val]
@@ -148,6 +183,45 @@ def main() -> None:
         dit.train()
         return tot / n
 
+    def sample_quality() -> dict | None:
+        """LPIPS / PSNR of real samples on validation clips. The flow loss alone can improve while the
+        images get blurrier; step 0 is the pretrained model, the score to beat."""
+        import lpips
+
+        clips = [args.data / p.relative_to(cache).with_suffix(".npz") for p in val]
+        pairs = [(p, c) for p, c in zip(val, clips) if c.exists()]
+        pairs = pairs[:: max(1, len(pairs) // args.n_sample)][: args.n_sample]
+        if not pairs:
+            return None
+        dit.eval()
+        vae = lp = None
+        try:
+            with torch.no_grad():
+                zs = [V.sample(dit, load(p)["ctrl"], ctx, 20, 0) for p, _ in pairs]
+                torch.cuda.empty_cache()
+                vae = AutoencoderKLWan.from_pretrained(repo, subfolder="vae", torch_dtype=torch.bfloat16).to(dev)
+                lp = lpips.LPIPS(net="alex", verbose=False).to(dev)
+                L, P = [], []
+                for z, (_, c) in zip(zs, pairs):
+                    o, g = V.decode(vae, z)[0].transpose(0, 1), V.load_clip(c)["tgt"].to(dev).transpose(0, 1)
+                    L.append(lp(o * 2 - 1, g * 2 - 1).mean().item())
+                    P.append(-10 * math.log10(((o - g) ** 2).mean().item()))
+            return dict(step=step, sample_lpips=sum(L) / len(L), sample_psnr=sum(P) / len(P), clips=len(L))
+        except torch.cuda.OutOfMemoryError:
+            print("sample check skipped: out of memory", flush=True)
+            return None
+        finally:
+            del vae, lp
+            torch.cuda.empty_cache()
+            dit.train()
+
+    def report_samples() -> None:
+        q = sample_quality() if args.sample_every else None
+        if q:
+            print({k: round(x, 4) for k, x in q.items()}, flush=True)
+            log.write(json.dumps(q) + "\n")
+            log.flush()
+
     def save(v: float) -> None:
         nonlocal best
         info = dict(step=str(step), rank=str(args.rank), model=args.model)
@@ -164,17 +238,32 @@ def main() -> None:
         v = validate()
         print(f"step 0 (VACE without LoRA) val {v:.4f}", flush=True)
         log.write(json.dumps(dict(step=0, val=v)) + "\n")
-    run, t0 = [], time.time()
+        report_samples()
+    run, t0, ooms = [], time.time(), 0
     while step < args.steps and time.time() - t_start < args.hours * 3600:
         g = torch.Generator().manual_seed(step)
         for grp in opt.param_groups:
             grp["lr"] = args.lr * lr_at(step)
-        for k in torch.randint(len(train), (args.accum,), generator=g).tolist():
-            b = load(train[k])
-            sigma = V.shift_sigma(torch.rand((), generator=g))
-            loss = V.flow_loss(dit, b["z0"], b["ctrl"], ctx, sigma, torch.randn_like(b["z0"]), b["w"])
-            (loss / args.accum).backward()
-            run.append(loss.item())
+        if args.grow and step % 25 == 0 and len(now := usable(cache, "train")) != len(train):
+            train = now
+            print(f"step {step}: {len(train)} training clips", flush=True)
+        try:
+            for k in torch.randint(len(train), (args.accum,), generator=g).tolist():
+                b = load(train[k])
+                sigma = V.shift_sigma(torch.rand((), generator=g))
+                loss = V.flow_loss(dit, b["z0"], b["ctrl"], ctx, sigma, torch.randn_like(b["z0"]), b["w"])
+                (loss / args.accum).backward()
+                run.append(loss.item())
+        except torch.cuda.OutOfMemoryError:  # other processes share the GPU: give up this step, not the run
+            loss = b = None
+            opt.zero_grad(set_to_none=True)
+            torch.cuda.empty_cache()
+            ooms += 1
+            print(f"step {step}: out of memory ({ooms})", flush=True)
+            if ooms > 50:
+                raise
+            time.sleep(20)
+            continue
         gn = torch.nn.utils.clip_grad_norm_(params, 1.0).item()
         if not math.isfinite(gn):
             raise RuntimeError(f"gradient norm {gn} at step {step}")
@@ -182,7 +271,7 @@ def main() -> None:
         opt.zero_grad(set_to_none=True)
         step += 1
         if step % 20 == 0:
-            r = dict(step=step, loss=sum(run) / len(run), gn=gn, s_per_step=(time.time() - t0) / 20,
+            r = dict(step=step, loss=sum(run) / max(1, len(run)), gn=gn, s_per_step=(time.time() - t0) / 20,
                      gb=torch.cuda.max_memory_allocated() / 1e9, h=(time.time() - t_start) / 3600)
             print({k: round(v, 4) for k, v in r.items()}, flush=True)
             log.write(json.dumps(r) + "\n")
@@ -193,6 +282,8 @@ def main() -> None:
             save(v)
             print(f"step {step} val {v:.4f} best {best:.4f}", flush=True)
             log.write(json.dumps(dict(step=step, val=v)) + "\n")
+            if args.sample_every and step % args.sample_every == 0:
+                report_samples()
             t0 = time.time()
     save(validate())
     print("done at step", step, "best val", round(best, 4))
