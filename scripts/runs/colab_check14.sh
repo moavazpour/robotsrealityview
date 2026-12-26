@@ -18,4 +18,4 @@ rm -rf "$R"
 python scripts/train_vace.py --data "$D" --cache "$ROOT/check_latents14" --out "$R" --model 14B --quant "$QUANT" \
     --steps 20 --eval-every 20 --n-val 2 --sample-every 20 --n-sample 2 --hours 1 &&
   python scripts/eval_real.py --data "$D" --run "$R" --quant "$QUANT" --out "$KEEP/check_eval_14B_q$QUANT" --n-test 2 --n-cal 2 --seeds 2 --steps 10
-echo "$(date +%T) 14B check ended with code $?"
+C=$?; echo "$(date +%T) 14B check with $QUANT bits ended with code $C"; exit $C
