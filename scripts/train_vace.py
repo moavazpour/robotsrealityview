@@ -1,0 +1,168 @@
+"""Fine-tune Wan2.1-VACE (14B by default) with LoRA on real chase-view clips.
+
+    python scripts/train_vace.py --data datasets/real_v1 --out runs/vace14b --hours 8
+
+Stages: text embedding (once) -> latents of all clips (cached) -> training. The run resumes from
+<out>/last.pt, stops cleanly after --hours, and keeps the LoRA with the lowest validation loss
+(held-out recording days, fixed noise) in <out>/best.safetensors.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import time
+from pathlib import Path
+
+import torch
+from safetensors.torch import save_file
+
+from realityview import vace as V
+from realityview.splits import SPLITS
+
+
+def clip_paths(data: Path, split: str) -> list[Path]:
+    return sorted(p for m in SPLITS[split] for p in (data / m).glob("*.npz") if ".tmp" not in p.name)
+
+
+def cache_latents(paths, data: Path, cache: Path, vae, det, max_hole: float) -> list[Path]:
+    out = []
+    for n, p in enumerate(paths):
+        dst = cache / p.relative_to(data).with_suffix(".pt")
+        if not dst.exists():
+            c = V.load_clip(p)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if c["meta"]["hole"] > max_hole:
+                torch.save(None, dst)
+            else:
+                x = {k: c[k][None].to(vae.device) for k in ("tgt", "prev", "hole")}
+                torch.save(dict(w=V.static_weight(det, [x["tgt"][0], x["prev"][0]]).half(),
+                                z0=V.encode(vae, x["tgt"])[0].half().cpu(),
+                                ctrl=V.control(vae, x["prev"], x["hole"])[0].half().cpu()), dst)
+            if n % 50 == 0:
+                print(f"latents {n}/{len(paths)}", flush=True)
+        if dst.stat().st_size > 10_000:
+            out.append(dst)
+    return out
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data", type=Path, default=Path("datasets/real_v1"))
+    ap.add_argument("--cache", type=Path, default=None, help="latent cache, default <data>_latents")
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--model", choices=list(V.MODELS), default="14B")
+    ap.add_argument("--rank", type=int, default=64)
+    ap.add_argument("--lr", type=float, default=1e-4)
+    ap.add_argument("--accum", type=int, default=2)
+    ap.add_argument("--steps", type=int, default=4000, help="optimizer steps (cosine schedule)")
+    ap.add_argument("--hours", type=float, default=8)
+    ap.add_argument("--eval-every", type=int, default=200)
+    ap.add_argument("--n-val", type=int, default=24)
+    ap.add_argument("--max-hole", type=float, default=0.6)
+    args = ap.parse_args()
+    from diffusers import AutoencoderKLWan, WanVACETransformer3DModel
+
+    t_start = time.time()
+    args.out.mkdir(parents=True, exist_ok=True)
+    repo, dev = V.MODELS[args.model], "cuda"
+    torch.backends.cuda.matmul.allow_tf32 = True
+
+    emb = args.out / "text.pt"
+    if not emb.exists():
+        torch.save(V.text_embedding(repo, [V.PROMPT, V.NEGATIVE]), emb)
+        torch.cuda.empty_cache()
+    ctx = torch.load(emb)[:1].to(dev, torch.bfloat16)
+
+    cache = args.cache or args.data.with_name(args.data.name + "_latents")
+    vae = AutoencoderKLWan.from_pretrained(repo, subfolder="vae", torch_dtype=torch.bfloat16).to(dev)
+    det = V.person_detector(dev)
+    train = cache_latents(clip_paths(args.data, "train"), args.data, cache, vae, det, args.max_hole)
+    val = cache_latents(clip_paths(args.data, "val"), args.data, cache, vae, det, args.max_hole)
+    val = val[:: max(1, len(val) // args.n_val)][: args.n_val]
+    assert train and val, "no clips"
+    del vae, det
+    torch.cuda.empty_cache()
+    print(f"{len(train)} training clips, {len(val)} validation clips", flush=True)
+
+    dit = WanVACETransformer3DModel.from_pretrained(repo, subfolder="transformer", torch_dtype=torch.bfloat16).to(dev)
+    params = V.add_lora(dit, args.rank)
+    dit.enable_gradient_checkpointing()
+    dit.train()
+    print(f"base {sum(p.numel() for p in dit.parameters()) / 1e9:.1f} B, LoRA {sum(p.numel() for p in params) / 1e6:.0f} M", flush=True)
+    opt = torch.optim.AdamW(params, lr=args.lr, weight_decay=1e-2, fused=True)
+    lr_at = lambda s: min(1, (s + 1) / 50) * (0.05 + 0.95 * 0.5 * (1 + math.cos(math.pi * min(1, s / args.steps))))
+    step, best, last = 0, float("inf"), args.out / "last.pt"
+    if last.exists():
+        ck = torch.load(last, map_location="cpu")
+        V.load_lora(dit, ck["lora"])
+        opt.load_state_dict(ck["opt"])
+        step, best = ck["step"], ck["best"]
+        print("resumed at step", step, flush=True)
+
+    load = lambda p: {k: v[None].to(dev).float() for k, v in torch.load(p).items()}
+    log = open(args.out / "log.jsonl", "a")
+
+    @torch.no_grad()
+    def validate() -> float:
+        dit.eval()
+        tot, n = 0.0, 0
+        for j, p in enumerate(val):
+            b = load(p)
+            for s in (0.3, 0.6, 0.9):
+                eps = torch.randn(b["z0"].shape, generator=torch.Generator().manual_seed(j)).to(dev)
+                tot += V.flow_loss(dit, b["z0"], b["ctrl"], ctx, torch.tensor(s), eps, b["w"]).item()
+                n += 1
+        dit.train()
+        return tot / n
+
+    def save(v: float) -> None:
+        nonlocal best
+        if v < best:
+            best = v
+            save_file(V.lora_state(dit), args.out / "best.safetensors", metadata=dict(step=str(step), rank=str(args.rank), model=args.model))
+        tmp = last.with_suffix(".tmp")
+        torch.save(dict(lora=V.lora_state(dit), opt=opt.state_dict(), step=step, best=best), tmp)
+        tmp.rename(last)
+
+    if step == 0:
+        v = validate()
+        print(f"step 0 (VACE without LoRA) val {v:.4f}", flush=True)
+        log.write(json.dumps(dict(step=0, val=v)) + "\n")
+    run, t0 = [], time.time()
+    while step < args.steps and time.time() - t_start < args.hours * 3600:
+        g = torch.Generator().manual_seed(step)
+        for grp in opt.param_groups:
+            grp["lr"] = args.lr * lr_at(step)
+        for k in torch.randint(len(train), (args.accum,), generator=g).tolist():
+            b = load(train[k])
+            sigma = V.shift_sigma(torch.rand((), generator=g))
+            loss = V.flow_loss(dit, b["z0"], b["ctrl"], ctx, sigma, torch.randn_like(b["z0"]), b["w"])
+            (loss / args.accum).backward()
+            run.append(loss.item())
+        gn = torch.nn.utils.clip_grad_norm_(params, 1.0).item()
+        if not math.isfinite(gn):
+            raise RuntimeError(f"gradient norm {gn} at step {step}")
+        opt.step()
+        opt.zero_grad(set_to_none=True)
+        step += 1
+        if step % 20 == 0:
+            r = dict(step=step, loss=sum(run) / len(run), gn=gn, s_per_step=(time.time() - t0) / 20,
+                     gb=torch.cuda.max_memory_allocated() / 1e9, h=(time.time() - t_start) / 3600)
+            print({k: round(v, 4) for k, v in r.items()}, flush=True)
+            log.write(json.dumps(r) + "\n")
+            log.flush()
+            run, t0 = [], time.time()
+        if step % args.eval_every == 0:
+            v = validate()
+            save(v)
+            print(f"step {step} val {v:.4f} best {best:.4f}", flush=True)
+            log.write(json.dumps(dict(step=step, val=v)) + "\n")
+            t0 = time.time()
+    save(validate())
+    print("done at step", step, "best val", round(best, 4))
+
+
+if __name__ == "__main__":
+    main()

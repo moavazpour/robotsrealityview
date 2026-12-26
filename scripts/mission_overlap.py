@@ -32,7 +32,7 @@ def track(m: str) -> np.ndarray:
     if not (out / TOPIC).exists():
         if not tar.exists():
             r = subprocess.run(["curl", "-sSfL", "--retry", "5", "-o", str(tar), f"{BASE}/{m}/data/{TOPIC}.tar"])
-            if r.returncode != 0:
+            if r.returncode != 0 or not tar.exists() or tar.stat().st_size == 0:  # not every mission has it
                 tar.unlink(missing_ok=True)
                 print(f"  {m}: no {TOPIC} on Hugging Face")
                 return np.zeros((0, 2))
