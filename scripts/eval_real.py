@@ -128,6 +128,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=Path("outputs/real_eval"))
     ap.add_argument("--n-test", type=int, default=40)
     ap.add_argument("--n-cal", type=int, default=16)
+    ap.add_argument("--n-select", type=int, default=8, help="validation clips for the checkpoint choice")
     ap.add_argument("--seeds", type=int, default=4)
     ap.add_argument("--steps", type=int, default=20)
     ap.add_argument("--no-zero-shot", action="store_true")
@@ -138,8 +139,12 @@ def main() -> None:
 
     dev = "cuda"
     args.out.mkdir(parents=True, exist_ok=True)
-    with safe_open(args.run / "best.safetensors", "pt") as f:
-        meta, sd = f.metadata(), {k: f.get_tensor(k) for k in f.keys()}
+
+    def read(p):
+        with safe_open(p, "pt") as f:
+            return f.metadata(), {k: f.get_tensor(k) for k in f.keys()}
+
+    meta, sd = read(args.run / "best.safetensors")
     repo = V.MODELS[meta["model"]]
     ctx, neg = torch.load(args.run / "text.pt").to(dev, torch.bfloat16).split(1)
     vae = AutoencoderKLWan.from_pretrained(repo, subfolder="vae", torch_dtype=torch.bfloat16).to(dev)
@@ -156,6 +161,8 @@ def main() -> None:
         if zero_shot:
             dit.disable_adapters()
             res["vace_zero_shot"] = V.decode(vae, V.sample(dit, ctrl, ctx, args.steps, 0, neg, cfg=4.0))[0]
+            # without guidance too: "ours" runs without it, at half the cost
+            res["vace_zero_shot_no_cfg"] = V.decode(vae, V.sample(dit, ctrl, ctx, args.steps, 0))[0]
             dit.enable_adapters()
         outs = torch.stack([V.decode(vae, V.sample(dit, ctrl, ctx, args.steps, s))[0] for s in range(seeds)])
         res["ours"] = outs[0]
@@ -163,6 +170,23 @@ def main() -> None:
         e = blur((outs[0] - gt).abs().mean(0)[::4, None])[:, 0, 4::8, 4::8]
         u = blur(outs.std(0).mean(0)[::4, None])[:, 0, 4::8, 4::8]
         return c, gt, hole, res, e.cpu().numpy().ravel(), u.cpu().numpy().ravel()
+
+    # choose the checkpoint by LPIPS of real samples on the validation missions, not by the flow loss
+    cks = [args.run / "best.safetensors", *sorted(args.run.glob("step_*.safetensors"))]
+    if len(cks) > 1:
+        clips = [(c := V.load_clip(p), V.control(vae, c["prev"][None].to(dev), c["hole"][None].to(dev)))
+                 for p in pick(args.data, "val", args.n_select)]
+        lp = {}
+        for ck in cks:
+            m, w = read(ck)
+            V.load_lora(dit, w)
+            outs = [V.decode(vae, V.sample(dit, k, ctx, args.steps, 0))[0].transpose(0, 1) for _, k in clips]
+            with torch.no_grad():
+                lp[ck] = float(np.mean([float(score.lp(o * 2 - 1, c["tgt"].to(dev).transpose(0, 1) * 2 - 1).mean()) for o, (c, _) in zip(outs, clips)]))
+            print(f"{ck.name} (step {m['step']}): validation LPIPS {lp[ck]:.4f}", flush=True)
+        meta, sd = read(min(lp, key=lp.get))
+        V.load_lora(dit, sd)
+        print("evaluating step", meta["step"], flush=True)
 
     ce, cu = map(np.concatenate, zip(*[run_clip(p, args.seeds, False)[4:] for p in pick(args.data, "val", args.n_cal)]))
     order = np.argsort(cu)

@@ -150,9 +150,12 @@ def main() -> None:
 
     def save(v: float) -> None:
         nonlocal best
+        info = dict(step=str(step), rank=str(args.rank), model=args.model)
+        if step % 400 == 0:  # the flow loss can prefer a blurry model, so eval_real.py also compares these by LPIPS
+            save_file({k: x.half() for k, x in V.lora_state(dit).items()}, args.out / f"step_{step:05d}.safetensors", metadata=info)
         if v < best:
             best = v
-            save_file(V.lora_state(dit), args.out / "best.safetensors", metadata=dict(step=str(step), rank=str(args.rank), model=args.model))
+            save_file(V.lora_state(dit), args.out / "best.safetensors", metadata=info)
         tmp = last.with_suffix(".tmp")
         torch.save(dict(lora=V.lora_state(dit), opt=opt.state_dict(), step=step, best=best), tmp)
         tmp.rename(last)
