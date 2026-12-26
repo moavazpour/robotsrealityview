@@ -123,6 +123,7 @@ def boot(x, f=np.nanmean, n=2000):
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--quant", type=int, default=0, choices=(0, 4, 8), help="bits of the frozen weights, 0 = bf16")
     ap.add_argument("--data", type=Path, default=Path("datasets/real_v1"))
     ap.add_argument("--run", type=Path, required=True)
     ap.add_argument("--out", type=Path, default=Path("outputs/real_eval"))
@@ -133,7 +134,7 @@ def main() -> None:
     ap.add_argument("--steps", type=int, default=20)
     ap.add_argument("--no-zero-shot", action="store_true")
     args = ap.parse_args()
-    from diffusers import AutoencoderKLWan, WanVACETransformer3DModel
+    from diffusers import AutoencoderKLWan
     from safetensors import safe_open
     from scipy.stats import spearmanr
 
@@ -148,7 +149,7 @@ def main() -> None:
     repo = V.MODELS[meta["model"]]
     ctx, neg = torch.load(args.run / "text.pt").to(dev, torch.bfloat16).split(1)
     vae = AutoencoderKLWan.from_pretrained(repo, subfolder="vae", torch_dtype=torch.bfloat16).to(dev)
-    dit = WanVACETransformer3DModel.from_pretrained(repo, subfolder="transformer", torch_dtype=torch.bfloat16).to(dev).eval()
+    dit = V.load_dit(repo, dev, args.quant).eval()
     V.add_lora(dit, int(meta["rank"]))
     V.load_lora(dit, sd)
     score = Scorer(dev)

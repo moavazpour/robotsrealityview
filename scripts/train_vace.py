@@ -101,6 +101,7 @@ def usable(cache: Path, split: str) -> list[Path]:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--quant", type=int, default=0, choices=(0, 4, 8), help="bits of the frozen weights, 0 = bf16")
     ap.add_argument("--data", type=Path, default=Path("datasets/real_v1"))
     ap.add_argument("--cache", type=Path, default=None, help="latent cache, default <data>_latents")
     ap.add_argument("--latent-archive", type=Path, help="permanent copy of the latent cache")
@@ -121,7 +122,7 @@ def main() -> None:
     ap.add_argument("--n-val", type=int, default=24)
     ap.add_argument("--max-hole", type=float, default=0.6)
     args = ap.parse_args()
-    from diffusers import AutoencoderKLWan, WanVACETransformer3DModel
+    from diffusers import AutoencoderKLWan
 
     t_start = time.time()
     args.out.mkdir(parents=True, exist_ok=True)
@@ -152,7 +153,7 @@ def main() -> None:
     torch.cuda.empty_cache()
     print(f"{len(train)} training clips, {len(val)} validation clips", flush=True)
 
-    dit = WanVACETransformer3DModel.from_pretrained(repo, subfolder="transformer", torch_dtype=torch.bfloat16).to(dev)
+    dit = V.load_dit(repo, dev, args.quant)
     params = V.add_lora(dit, args.rank)
     dit.enable_gradient_checkpointing()
     dit.train()

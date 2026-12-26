@@ -117,6 +117,22 @@ def text_embedding(repo: str, prompts: list[str], device="cuda") -> torch.Tensor
 
 
 # ------------------------------------------------------------------ model
+def load_dit(repo: str, device: str, quant: int = 0):
+    """The VACE transformer; quant=8 or 4 stores the frozen weights in fewer bits (14B on a 40 GB card)."""
+    from diffusers import WanVACETransformer3DModel
+
+    kw = dict(subfolder="transformer", torch_dtype=torch.bfloat16)
+    if not quant:
+        return WanVACETransformer3DModel.from_pretrained(repo, **kw).to(device)
+    from diffusers import BitsAndBytesConfig
+
+    keep = ["proj_out", "condition_embedder", "patch_embedding", "vace_patch_embedding"]
+    cfg = (BitsAndBytesConfig(load_in_8bit=True, llm_int8_skip_modules=keep) if quant == 8 else
+           BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.bfloat16,
+                              llm_int8_skip_modules=keep))
+    return WanVACETransformer3DModel.from_pretrained(repo, quantization_config=cfg, device_map={"": device}, **kw)
+
+
 def add_lora(dit, rank: int):
     from peft import LoraConfig
 
