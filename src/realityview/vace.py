@@ -53,6 +53,18 @@ def decode(vae, z: torch.Tensor) -> torch.Tensor:
     return (vae.decode((z * s + m).to(vae.dtype)).sample.float() / 2 + 0.5).clamp(0, 1)
 
 
+_GREY: dict = {}
+
+
+def _grey_latent(vae, shape: tuple, device) -> torch.Tensor:
+    """Latent of a plain grey video; the same for every clip, so it is encoded once."""
+    key = (id(vae), shape)
+    if key not in _GREY:
+        _GREY.clear()
+        _GREY[key] = encode(vae, torch.full(shape, 0.5, device=device))
+    return _GREY[key]
+
+
 @torch.no_grad()
 def control(vae, prev01: torch.Tensor, hole: torch.Tensor) -> torch.Tensor:
     """96-channel VACE control: kept part (16) + part to generate (16) + mask (64).
@@ -60,7 +72,7 @@ def control(vae, prev01: torch.Tensor, hole: torch.Tensor) -> torch.Tensor:
     [-1, 1] video, so masked pixels are mid-grey (0.5 here)."""
     B, _, T, H, W = prev01.shape
     keep = encode(vae, torch.where(hole > 0.5, 0.5, prev01))
-    gen = encode(vae, torch.full_like(prev01, 0.5))  # nothing is known inside the holes
+    gen = _grey_latent(vae, (1, *prev01.shape[1:]), prev01.device).expand(B, -1, -1, -1, -1)  # nothing is known in the holes
     m = hole[:, 0].reshape(B, T, H // 8, 8, W // 8, 8).permute(0, 3, 5, 1, 2, 4).reshape(B, 64, T, H // 8, W // 8)
     m = F.interpolate(m, size=keep.shape[2:], mode="nearest-exact")
     return torch.cat([keep, gen, m], 1)

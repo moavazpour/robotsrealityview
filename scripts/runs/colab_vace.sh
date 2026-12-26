@@ -47,6 +47,9 @@ else
   build --split val --max-clips 40 "${A[@]}"
   # a mission that fails is reported and left out, it does not stop the run
   [ "$MODE" = train ] || build --split train --max-clips 90 "${A[@]}" || echo "WARNING: some training missions failed"
-  python scripts/train_vace.py --data "$D" --latent-archive "$KEEP/latents_v1" --out "$R" --model "$MODEL" --hours "${HOURS:-8}"
+  T=(--data "$D" --latent-archive "$KEEP/latents_v1" --out "$R" --model "$MODEL")
+  python scripts/train_vace.py "${T[@]}" --latents-only   # not counted in HOURS
+  # STEPS sets the learning-rate schedule: choose about HOURS * 3600 / (seconds per step)
+  python scripts/train_vace.py "${T[@]}" --hours "${HOURS:-8}" --steps "${STEPS:-4000}"
   python scripts/eval_real.py --data "$D" --run "$R" --out "$KEEP/real_eval_$MODEL"
 fi

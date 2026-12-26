@@ -44,25 +44,23 @@ def cache_latents(paths, data: Path, cache: Path, vae, det, max_hole: float) -> 
                 print(f"latents {n}/{len(paths)}", flush=True)
 
 
-def sync_latents(cache: Path, archive: Path | None, restore: bool) -> None:
-    """Keep the latent cache in permanent storage, one tar per mission. The 1.3B and the 14B model
-    share the VAE, so a second machine needs only these tars, not the raw data."""
-    if archive is None:
-        return
-    archive.mkdir(parents=True, exist_ok=True)
-    if restore:
-        for a in sorted(archive.glob("*.tar")):
-            if not (cache / a.stem).exists():
-                cache.mkdir(parents=True, exist_ok=True)
-                with tarfile.open(a) as tar:
-                    tar.extractall(cache)
-        return
-    for d in sorted(p for p in cache.iterdir() if p.is_dir()):
-        a = archive / f"{d.name}.tar"
-        if not a.exists():
-            with tarfile.open(a.with_suffix(".part"), "w") as tar:
-                tar.add(d, arcname=d.name)
-            a.with_suffix(".part").rename(a)
+def restore_latents(cache: Path, archive: Path) -> None:
+    """The latent cache also lives in permanent storage, one tar per mission. The 1.3B and the 14B
+    model share the VAE, so a second machine needs only these tars, not the raw data."""
+    for a in sorted(archive.glob("*.tar")):
+        if not (cache / a.stem).exists():
+            cache.mkdir(parents=True, exist_ok=True)
+            with tarfile.open(a) as tar:
+                tar.extractall(cache)
+
+
+def archive_latents(folder: Path, archive: Path) -> None:
+    a = archive / f"{folder.name}.tar"
+    if folder.exists() and not a.exists():
+        archive.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(a.with_suffix(".part"), "w") as tar:
+            tar.add(folder, arcname=folder.name)
+        a.with_suffix(".part").rename(a)
 
 
 def usable(cache: Path, split: str) -> list[Path]:
@@ -100,14 +98,17 @@ def main() -> None:
     ctx = torch.load(emb)[:1].to(dev, torch.bfloat16)
 
     cache = args.cache or args.data.with_name(args.data.name + "_latents")
-    sync_latents(cache, args.latent_archive, restore=True)
+    if args.latent_archive:
+        restore_latents(cache, args.latent_archive)
     if any(clip_paths(args.data, sp) for sp in ("train", "val")):  # absent on a machine that has only latents
         vae = AutoencoderKLWan.from_pretrained(repo, subfolder="vae", torch_dtype=torch.bfloat16).to(dev)
         det = V.person_detector(dev)
         for sp in ("train", "val"):
-            cache_latents(clip_paths(args.data, sp), args.data, cache, vae, det, args.max_hole)
+            for m in SPLITS[sp]:
+                cache_latents(sorted(p for p in clip_paths(args.data, sp) if p.parent.name == m), args.data, cache, vae, det, args.max_hole)
+                if args.latent_archive:
+                    archive_latents(cache / m, args.latent_archive)
         del vae, det
-        sync_latents(cache, args.latent_archive, restore=False)
     if args.latents_only:
         return
     train, val = usable(cache, "train"), usable(cache, "val")
